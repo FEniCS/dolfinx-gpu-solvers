@@ -15,9 +15,14 @@
 #include <vector>
 
 #include <thrust/device_vector.h>
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/fill.h>
+#include <thrust/functional.h>
 #include <thrust/inner_product.h>
+#include <thrust/transform.h>
 
 #include "../../include/gpu_geometry.h"
+#include "../../include/hypre_gpu.hpp"
 
 #include "laplacian.h"
 #include "sparsity.h"
@@ -25,6 +30,55 @@
 using namespace dolfinx;
 using T = double;
 using U = typename dolfinx::scalar_value_t<T>;
+
+// The GPU matrix type used throughout this demo (also hypre_gpu::GPUMatrixCSR).
+using GPUMat
+    = dolfinx::la::MatrixCSR<T, thrust::device_vector<T>,
+                             thrust::device_vector<std::int32_t>,
+                             thrust::device_vector<std::int32_t>>;
+
+// Add `shift` to the diagonal of every owned row (device). The bare Laplacian
+// on a closed domain has a constant nullspace (singular), so a small positive
+// shift makes it SPD/invertible and PCG + BoomerAMG well-posed. Columns within
+// a row are sorted, so the diagonal (column == row) is found by binary search.
+template <typename TT>
+__global__ void shift_diagonal_kernel(
+    TT* __restrict__ Avals, const std::int32_t* __restrict__ Acols,
+    const std::int32_t* __restrict__ Arowptr, std::int32_t nrows, TT shift)
+{
+  std::int32_t row = blockIdx.x * blockDim.x + threadIdx.x;
+  if (row >= nrows)
+    return;
+  std::int32_t a = Arowptr[row], b = Arowptr[row + 1];
+  while (a < b)
+  {
+    std::int32_t mid = a + (b - a) / 2;
+    if (Acols[mid] < row)
+      a = mid + 1;
+    else
+      b = mid;
+  }
+  if (a < Arowptr[row + 1] && Acols[a] == row)
+    atomicAdd(&Avals[a], shift);
+}
+
+/// @brief Add a scalar to the diagonal of the owned rows of `A`.
+template <typename TT>
+void shift_diagonal(GPUMat& A, TT shift)
+{
+  std::int32_t nrows = A.num_owned_rows();
+  const int block = 256;
+  const int grid = (nrows + block - 1) / block;
+  shift_diagonal_kernel<TT><<<grid, block>>>(
+      A.values().data().get(), A.cols().data().get(),
+      A.row_ptr().data().get(), nrows, shift);
+  // Ensure the shift is visible before HYPRE reads the matrix.
+#if defined(__HIPCC__)
+  hipStreamSynchronize(0);
+#else
+  cudaDeviceSynchronize();
+#endif
+}
 
 int main(int argc, char* argv[])
 {
@@ -97,8 +151,53 @@ int main(int argc, char* argv[])
     }
     T norm = thrust::inner_product(A.values().begin(), A.values().end(),
                                    A.values().begin(), 0.0);
-
     std::cout << "A.norm = " << norm << "\n";
+
+    // Make the bare Laplacian invertible (constant nullspace) by a small
+    // diagonal shift, then solve A u = b with HYPRE on the GPU (PCG +
+    // BoomerAMG), importing the DOLFINx-GPU matrix into HYPRE device memory.
+    {
+      common::Timer tsolve("HYPRE solve on device");
+      shift_diagonal(A, T(1e-2));
+
+      const std::int32_t nown = A.num_owned_rows();
+      // Any smooth right-hand side on device.
+      thrust::device_vector<T> b(nown);
+      thrust::fill(b.begin(), b.end(), T(1.0));
+
+      hypre_gpu::enable_device();
+      hypre_gpu::MatrixExport A_h(A);
+      hypre_gpu::Solver solver(A_h);
+
+      thrust::device_vector<T> u(nown);
+      solver.solve(b, u);
+
+      // Verify in the HYPRE space: relative residual ||A u - b|| / ||b||.
+      thrust::device_vector<T> r(nown);
+      solver.matvec(u, r);
+      thrust::device_vector<T> diff(nown);
+      thrust::transform(r.begin(), r.end(), b.begin(), diff.begin(),
+                        thrust::minus<T>());
+      std::vector<double> hnr2(1), hnb2(1);
+      double nr2 = thrust::inner_product(diff.begin(), diff.end(),
+                                         diff.begin(), T(0));
+      double nb2 = thrust::inner_product(b.begin(), b.end(), b.begin(), T(0));
+      hnr2[0] = nr2;
+      hnb2[0] = nb2;
+      MPI_Reduce(MPI_IN_PLACE, hnr2.data(), 1, MPI_DOUBLE, MPI_SUM, 0,
+                 MPI_COMM_WORLD);
+      MPI_Reduce(MPI_IN_PLACE, hnb2.data(), 1, MPI_DOUBLE, MPI_SUM, 0,
+                 MPI_COMM_WORLD);
+      const double relres
+          = std::sqrt(hnr2[0]) / std::sqrt(hnb2[0]);
+
+      if (dolfinx::MPI::rank(MPI_COMM_WORLD) == 0)
+      {
+        std::cout << "relative residual ||A u - b||/||b|| = " << relres
+                  << "\n";
+        std::cout << (relres < 1e-6 ? "PASS" : "FAIL") << "\n";
+      }
+    }
 
     dolfinx::list_timings(MPI_COMM_WORLD);
   }
