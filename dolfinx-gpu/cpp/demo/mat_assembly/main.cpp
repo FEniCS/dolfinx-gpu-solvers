@@ -11,6 +11,7 @@
 #include <dolfinx/io/XDMFFile.h>
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/Vector.h>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -82,10 +83,18 @@ int main(int argc, char* argv[])
   MPI_Init(&argc, &argv);
   dolfinx::init_logging(argc, argv);
 
+  // Optional box size (per axis): `mat_assembly [N]`, default 50. A small N
+  // keeps the problem small enough to run several ranks on one GPU.
+  int nbox = 50;
+  if (argc > 1)
+    nbox = std::atoi(argv[1]);
+  if (nbox < 1)
+    nbox = 1;
+
   {
     // Create mesh and function space
     auto mesh = std::make_shared<mesh::Mesh<U>>(mesh::create_box<U>(
-        MPI_COMM_WORLD, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {50, 50, 50},
+        MPI_COMM_WORLD, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {nbox, nbox, nbox},
         mesh::CellType::tetrahedron, graph::partition_graph,
         mesh::GhostMode::shared_facet));
 
@@ -175,18 +184,17 @@ int main(int argc, char* argv[])
       thrust::device_vector<T> diff(nown);
       thrust::transform(r.begin(), r.end(), b.begin(), diff.begin(),
                         thrust::minus<T>());
-      std::vector<double> hnr2(1), hnb2(1);
       double nr2 = thrust::inner_product(diff.begin(), diff.end(),
                                          diff.begin(), T(0));
       double nb2 = thrust::inner_product(b.begin(), b.end(), b.begin(), T(0));
-      hnr2[0] = nr2;
-      hnb2[0] = nb2;
-      MPI_Reduce(MPI_IN_PLACE, hnr2.data(), 1, MPI_DOUBLE, MPI_SUM, 0,
-                 MPI_COMM_WORLD);
-      MPI_Reduce(MPI_IN_PLACE, hnb2.data(), 1, MPI_DOUBLE, MPI_SUM, 0,
-                 MPI_COMM_WORLD);
-      const double relres
-          = std::sqrt(hnr2[0]) / std::sqrt(hnb2[0]);
+
+      // Reduce the local contributions across ranks into fresh buffers. (The
+      // MPI_IN_PLACE send-buffer form of MPI_Reduce is rejected with
+      // MPI_ERR_ARG at np > 1 by this MPI build, so reduce into a new buffer.)
+      double gnr2 = 0.0, gnb2 = 0.0;
+      MPI_Reduce(&nr2, &gnr2, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+      MPI_Reduce(&nb2, &gnb2, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+      const double relres = std::sqrt(gnr2) / std::sqrt(gnb2);
 
       if (dolfinx::MPI::rank(MPI_COMM_WORLD) == 0)
       {
