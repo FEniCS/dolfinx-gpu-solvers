@@ -43,15 +43,13 @@
 #include <HYPRE_parcsr_ls.h>
 #include <HYPRE_parcsr_mv.h>
 
-#if defined(__CUDACC__)
-#include <cuda_runtime.h>
-#define HGP_SYNC() cudaDeviceSynchronize()
-#elif defined(__HIPCC__)
-#include <hip/hip_runtime.h>
-#define HGP_SYNC() hipDeviceSynchronize()
-#else
-#error "hypre_gpu.hpp must be included from a CUDA or HIP translation unit"
-#endif
+// Vendor-agnostic CUDA/HIP runtime header + sync/error helpers, shared with
+// the other demos. Must be included from a CUDA (nvcc) or HIP (hipcc)
+// translation unit (enforced by gpu_utils.h).
+#include "gpu_utils.h"
+
+/// Synchronise the device and abort with a message on error.
+#define HGP_SYNC() err_check(device_synchronize())
 
 #include <thrust/device_vector.h>
 #include <thrust/copy.h>

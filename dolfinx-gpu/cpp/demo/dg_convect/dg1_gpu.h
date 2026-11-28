@@ -10,21 +10,10 @@
 #include <dolfinx/common/Timer.h>
 #include <thrust/device_vector.h>
 
-// HIP requires the runtime header to be included explicitly for device
-// built-ins (blockIdx, blockDim, threadIdx, atomicAdd, etc.).
-// CUDA/nvcc injects these implicitly, so no include is needed there.
-#if defined(__HIP__)
-#include <hip/hip_runtime.h>
-#define gpuError_t hipError_t
-#define gpuDeviceSynchronize hipDeviceSynchronize
-#define gpuSuccess hipSuccess
-#define gpuGetErrorString hipGetErrorString
-#else
-#define gpuError_t cudaError_t
-#define gpuDeviceSynchronize cudaDeviceSynchronize
-#define gpuSuccess cudaSuccess
-#define gpuGetErrorString cudaGetErrorString
-#endif
+// Vendor-agnostic CUDA/HIP helpers (runtime header + error handling) shared
+// across the demos. gpu_utils.h pulls in the platform runtime header (needed
+// on HIP for device built-ins: blockIdx, blockDim, threadIdx, atomicAdd, ...).
+#include "../../include/gpu_utils.h"
 
 // Accumulate the upwind convective flux across each interior facet into b
 // using 6-point Strang-Fix quadrature.
@@ -277,9 +266,9 @@ void run_dg1_convection(ContainerT& b, ContainerT& u_n, const ContainerT& w,
       normals.data().get(), facet_to_cell.data().get(), facets.data().get(),
       facets.size());
 
-  gpuError_t err = gpuDeviceSynchronize();
-  if (err != gpuSuccess)
-    printf("kernel launch failed with error \"%s\".\n", gpuGetErrorString(err));
+  gpuError_t err = device_synchronize();
+  if (err != gpu_success)
+    printf("kernel launch failed with error \"%s\".\n", gpu_error_string(err));
 
   // inner(w*u, grad(v))*dx  (volume term, balances the facet flux above)
   grid_size.x = (cells.size() / block_size.x + 1);
@@ -287,7 +276,7 @@ void run_dg1_convection(ContainerT& b, ContainerT& u_n, const ContainerT& w,
       b.data().get(), u_n.data().get(), w.data().get(), Kadj.data().get(),
       cells.data().get(), cells.size());
 
-  err = gpuDeviceSynchronize();
-  if (err != gpuSuccess)
-    printf("kernel launch failed with error \"%s\".\n", gpuGetErrorString(err));
+  err = device_synchronize();
+  if (err != gpu_success)
+    printf("kernel launch failed with error \"%s\".\n", gpu_error_string(err));
 }

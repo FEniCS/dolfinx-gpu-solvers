@@ -22,6 +22,7 @@
 #include <thrust/transform.h>
 
 #include "../../include/gpu_geometry.h"
+#include "../../include/gpu_utils.h"
 #include "../../include/hypre_gpu.hpp"
 
 #include "laplacian.h"
@@ -73,11 +74,7 @@ void shift_diagonal(GPUMat& A, TT shift)
       A.values().data().get(), A.cols().data().get(),
       A.row_ptr().data().get(), nrows, shift);
   // Ensure the shift is visible before HYPRE reads the matrix.
-#if defined(__HIPCC__)
-  hipStreamSynchronize(0);
-#else
-  cudaDeviceSynchronize();
-#endif
+  err_check(device_synchronize());
 }
 
 int main(int argc, char* argv[])
