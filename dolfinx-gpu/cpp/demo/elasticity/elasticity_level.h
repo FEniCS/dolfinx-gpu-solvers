@@ -28,6 +28,7 @@
 #include "../../include/gpu_geometry.h"
 #include "elasticity.h"
 #include "load.h"
+#include "scatter.h"
 
 using T = double; // float or double
 using U = dolfinx::scalar_value_t<T>;

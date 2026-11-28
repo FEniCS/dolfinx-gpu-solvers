@@ -10,7 +10,9 @@
 #include "coarse_elasticity.h"
 #include "elasticity_level.h"
 #include "jacobi.h"
-#include "util.h"
+#include "scatter.h"
+
+#include "../../include/gpu_utils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -671,7 +673,7 @@ public:
     // approximately solve the coarsest level problem using PETSc GAMG
 
     // Finish CUDA/HIP restriction before PETSc reads rhs
-    device_synchronize();
+    err_check(device_synchronize());
 
 #if defined(__HIP_PLATFORM_AMD__)
     VecHIPPlaceArray(coarse_rhs_petsc, rhs.array().data().get());
@@ -693,7 +695,7 @@ public:
     VecCUDAResetArray(coarse_solution_petsc);
 #endif
     // Ensure PETSc coarse correction is ready before prolongation
-    device_synchronize();
+    err_check(device_synchronize());
   }
 
 private:

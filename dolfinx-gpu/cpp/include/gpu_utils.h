@@ -15,7 +15,6 @@
 //   device_synchronize()     synchronise the device; returns the platform error
 //   check_device_last_error() most recent asynchronous device error
 //   err_check(expr)          run a runtime call; print and abort on failure
-//   non_temp_load(addr)      non-temporal / read-only load
 //   deviceMemcpyToSymbol()   host -> __device__ symbol copy
 //
 // Must be included from a CUDA (nvcc) or HIP (hipcc) translation unit.
@@ -34,7 +33,6 @@
   #define _gpu_last_error() cudaGetLastError()
   #define _gpu_error_string(err) cudaGetErrorString(err)
   #define _gpu_memcpy_to_symbol(sym, host, n) cudaMemcpyToSymbol((sym), (host), (n))
-  #define non_temp_load(addr) __ldg(addr)
 #elif defined(__HIPCC__) || defined(__HIP__)
   #include <hip/hip_runtime.h>
   using gpuError_t = hipError_t;
@@ -43,7 +41,6 @@
   #define _gpu_last_error() hipGetLastError()
   #define _gpu_error_string(err) hipGetErrorString(err)
   #define _gpu_memcpy_to_symbol(sym, host, n) hipMemcpyToSymbol((sym), (host), (n))
-  #define non_temp_load(addr) __builtin_nontemporal_load(addr)
 #else
   #error "gpu_utils.h must be included from a CUDA (__CUDACC__) or HIP (__HIPCC__) translation unit"
 #endif
