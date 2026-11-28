@@ -48,9 +48,6 @@
 // translation unit (enforced by gpu_utils.h).
 #include "gpu_utils.h"
 
-/// Synchronise the device and abort with a message on error.
-#define HGP_SYNC() err_check(device_synchronize())
-
 #include <thrust/device_vector.h>
 #include <thrust/copy.h>
 
@@ -184,7 +181,7 @@ public:
         _drows.data().get(), first, m);
 
     // Make the prep visible to HYPRE (which reads on the default stream).
-    HGP_SYNC();
+    err_check(device_synchronize());
 
     // -- Import via the IJ interface into DEVICE memory ---------------------
     // Canonical HYPRE sequence (hypre ex5.c / PETSc's HYPRE_IJ wrapper):
@@ -285,7 +282,7 @@ public:
     detail::iota_big<<<detail::grid_for(static_cast<std::int32_t>(_owned)),
                        detail::kBlock>>>(_dindices.data().get(), j_lo,
                                          static_cast<std::int32_t>(_owned));
-    HGP_SYNC();
+    err_check(device_synchronize());
   }
 
   VectorExport(const VectorExport&) = delete;
