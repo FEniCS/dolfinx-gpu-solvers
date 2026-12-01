@@ -42,9 +42,7 @@ jobs:
 
       # ---- C++ / CUDA (clang-format) ---------------------------------------
       - name: Install clang-format
-        run: |
-          apt-get update
-          apt-get install -y clang-format
+        run: sudo apt-get install -y clang-format
 
       - name: Check C++ formatting with clang-format
         run: |
