@@ -142,7 +142,8 @@ jobs:
           git clone --depth=1 \
             https://github.com/fenics/spack-fenics.git /spack-fenics
           cd /spack-fenics && git checkout ${SPACK_PACKAGES_SHA}
-          spack repo add /spack-fenics
+          REPO_PATH=$(find /spack-fenics -name 'repo.yaml' -exec dirname {} \; | head -1)
+          spack repo add "${REPO_PATH}"
           spack compiler find --scope site
 
       - name: Configure Spack build cache
