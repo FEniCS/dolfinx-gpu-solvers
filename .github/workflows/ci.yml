@@ -192,8 +192,8 @@ jobs:
           spack -e /spack-env add "fenics-dolfinx@main +petsc"
           spack -e /spack-env add py-fenics-ffcx@main
           spack -e /spack-env add boost+program_options
-          spack -e /spack-env add "petsc+hypre+rocm amdgpu_target=${{ matrix.hip_arch }}"
-          spack -e /spack-env add "hypre~umpire+rocm amdgpu_target=${{ matrix.hip_arch }}"
+          spack -e /spack-env add "petsc+hypre"
+          spack -e /spack-env add "hypre~umpire"
           spack -e /spack-env add hdf5@1.14.6
           spack -e /spack-env concretize -f
           spack -e /spack-env install --no-check-signature
