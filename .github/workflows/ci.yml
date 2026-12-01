@@ -35,7 +35,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install linting tools
-        run: pip install ruff clang-format
+        run: pip install --break-system-packages ruff clang-format
 
       - name: Lint Python with ruff
         run: ruff check dolfinx-gpu/python
