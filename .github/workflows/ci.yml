@@ -56,7 +56,7 @@ jobs:
   # GitHub-hosted runners have no GPUs, so both jobs compile only.
   #
   # IMPORTANT: SPACK_VERSION and the fenics/spack-fenics commit (SPACK_PACKAGES_SHA)
-  # must stay in sync with the build cache at oci://ghcr.io/fenics/build-cache.
+  # must stay in sync with the build cache at oci://ghcr.io/fenics/spack-buildcache.
   # Update them together whenever the cache is refreshed.
   build:
     name: Build (${{ matrix.name }})
@@ -153,7 +153,7 @@ jobs:
           spack mirror add \
             --oci-username-variable GITHUB_ACTOR \
             --oci-password-variable GITHUB_TOKEN \
-            fenics-build-cache oci://ghcr.io/fenics/build-cache
+            fenics-spack-buildcache oci://ghcr.io/fenics/spack-buildcache
           spack buildcache keys --install --trust
 
       # -----------------------------------------------------------------------
