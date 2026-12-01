@@ -34,21 +34,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install ruff
-        run: pip install ruff
+      - name: Install linting tools
+        run: pip install ruff clang-format
 
       - name: Lint Python with ruff
         run: ruff check dolfinx-gpu/python
 
       # ---- C++ / CUDA (clang-format) ---------------------------------------
-      - name: Install clang-format
-        run: sudo apt-get install -y clang-format-18
-
       - name: Check C++ formatting with clang-format
         run: |
           find dolfinx-gpu/cpp -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.cu' \) \
             ! -path '*/CMakeFiles/*' ! -path '*/build/*' ! -path '*/_build/*' \
-            | xargs clang-format-18 --dry-run --Werror
+            | xargs clang-format --dry-run --Werror
 
   # Build the CUDA and ROCm variants using Spack and a shared build cache.
   #
