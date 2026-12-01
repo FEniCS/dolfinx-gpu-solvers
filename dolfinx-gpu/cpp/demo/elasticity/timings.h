@@ -31,8 +31,8 @@ struct SetupTimings
   {
     auto print_one = [total_setup_time](const char* name, double time)
     {
-      std::cout << name << ": " << time << " s"
-                << " (" << 100.0 * time / total_setup_time << "%)\n";
+      std::cout << name << ": " << time << " s" << " ("
+                << 100.0 * time / total_setup_time << "%)\n";
     };
 
     if constexpr (detailed_timings)
@@ -84,8 +84,8 @@ struct SolveTimings
 
       auto print_one = [total_solve_time](const char* name, double time)
       {
-        std::cout << name << ": " << time << " s"
-                  << " (" << 100.0 * time / total_solve_time << "%)\n";
+        std::cout << name << ": " << time << " s" << " ("
+                  << 100.0 * time / total_solve_time << "%)\n";
       };
 
       std::cout << "\n=== Solve timing breakdown ===\n";

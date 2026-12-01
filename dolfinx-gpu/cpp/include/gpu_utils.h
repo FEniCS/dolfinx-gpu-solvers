@@ -25,36 +25,40 @@
 #include <cstdlib>
 
 #if defined(__CUDACC__)
-  #include <cuda_runtime.h>
-  using gpuError_t = cudaError_t;
-  constexpr gpuError_t gpu_success = cudaSuccess;
-  #define _gpu_device_synchronize() cudaDeviceSynchronize()
-  #define _gpu_last_error() cudaGetLastError()
-  #define _gpu_error_string(err) cudaGetErrorString(err)
-  #define _gpu_memcpy_to_symbol(sym, host, n) cudaMemcpyToSymbol((sym), (host), (n))
+#include <cuda_runtime.h>
+using gpuError_t = cudaError_t;
+constexpr gpuError_t gpu_success = cudaSuccess;
+#define _gpu_device_synchronize() cudaDeviceSynchronize()
+#define _gpu_last_error() cudaGetLastError()
+#define _gpu_error_string(err) cudaGetErrorString(err)
+#define _gpu_memcpy_to_symbol(sym, host, n)                                    \
+  cudaMemcpyToSymbol((sym), (host), (n))
 #elif defined(__HIPCC__) || defined(__HIP__)
-  #include <hip/hip_runtime.h>
-  using gpuError_t = hipError_t;
-  constexpr gpuError_t gpu_success = hipSuccess;
-  #define _gpu_device_synchronize() hipDeviceSynchronize()
-  #define _gpu_last_error() hipGetLastError()
-  #define _gpu_error_string(err) hipGetErrorString(err)
-  #define _gpu_memcpy_to_symbol(sym, host, n) hipMemcpyToSymbol((sym), (host), (n))
+#include <hip/hip_runtime.h>
+using gpuError_t = hipError_t;
+constexpr gpuError_t gpu_success = hipSuccess;
+#define _gpu_device_synchronize() hipDeviceSynchronize()
+#define _gpu_last_error() hipGetLastError()
+#define _gpu_error_string(err) hipGetErrorString(err)
+#define _gpu_memcpy_to_symbol(sym, host, n)                                    \
+  hipMemcpyToSymbol((sym), (host), (n))
 #else
-  #error "gpu_utils.h must be included from a CUDA (__CUDACC__) or HIP (__HIPCC__) translation unit"
+#error                                                                         \
+    "gpu_utils.h must be included from a CUDA (__CUDACC__) or HIP (__HIPCC__) translation unit"
 #endif
 
 /// @brief Evaluate a CUDA/HIP runtime call; print the error and abort if it did
 ///        not succeed.
 #define err_check(cmd)                                                         \
-  do {                                                                        \
-    gpuError_t _gpu_err_check = (cmd);                                        \
-    if (_gpu_err_check != gpu_success)                                        \
-    {                                                                         \
-      printf("(%s:%d) GPU error: %s\n", __FILE__, __LINE__,                   \
-             _gpu_error_string(_gpu_err_check));                              \
-      std::exit(1);                                                          \
-    }                                                                         \
+  do                                                                           \
+  {                                                                            \
+    gpuError_t _gpu_err_check = (cmd);                                         \
+    if (_gpu_err_check != gpu_success)                                         \
+    {                                                                          \
+      printf("(%s:%d) GPU error: %s\n", __FILE__, __LINE__,                    \
+             _gpu_error_string(_gpu_err_check));                               \
+      std::exit(1);                                                            \
+    }                                                                          \
   } while (0)
 
 /// @brief Synchronise the device. Returns the platform error code.

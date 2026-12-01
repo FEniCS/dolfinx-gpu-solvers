@@ -144,9 +144,8 @@ template <typename T>
 __global__ void geometry_computation_K9(T* K_entity, const T* xgeom,
                                         const std::int32_t* geometry_dofmap,
                                         const T* dphi, const T* weights,
-                                        const T* wdetJ,
-                                        const int* entities, int n_entities,
-                                        int nq, int ncdofs)
+                                        const T* wdetJ, const int* entities,
+                                        int n_entities, int nq, int ncdofs)
 {
   // One block per cell
   int c = blockIdx.x;
