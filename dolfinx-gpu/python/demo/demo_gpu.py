@@ -4,14 +4,19 @@
 #
 # SPDX-License-Identifier:    MIT
 
-from mpi4py import MPI
 import dolfinx
-from dolfinx.mesh import CellType, locate_entities_boundary
-from dolfinx.fem import form, locate_dofs_topological, functionspace, assemble_matrix, assemble_vector, Function
-import dolfinx.cpp as cpp
-from dolfinx_gpu import gpucpp, GPUVector, GPUMatrixCSR, GPUSolver, GPUSPMV
-import cupy
 import numpy as np
+from dolfinx.fem import (
+    Function,
+    assemble_matrix,
+    assemble_vector,
+    form,
+    functionspace,
+    locate_dofs_topological,
+)
+from dolfinx.mesh import CellType, locate_entities_boundary
+from dolfinx_gpu import GPUSPMV, GPUMatrixCSR, GPUSolver, GPUVector, gpucpp
+from mpi4py import MPI
 
 dtype = np.float32
 
@@ -44,6 +49,7 @@ dofs = locate_dofs_topological(V=V, entity_dim=(tdim - 1), entities=facets)
 bc = dolfinx.fem.dirichletbc(value=dtype(0.0), dofs=dofs, V=V)
 
 import ufl
+
 u = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
 x = ufl.SpatialCoordinate(mesh)
@@ -68,7 +74,6 @@ b1 = GPUVector(b)
 del(B1)
 
 from cupyx.scipy.sparse import csr_matrix
-from cupyx.scipy.sparse.linalg import spsolve
 
 B2 = dolfinx.common.Timer("Create CSR matrix (cupy)")
 Ac = csr_matrix((A1.data, A1.indices, A1.indptr))
