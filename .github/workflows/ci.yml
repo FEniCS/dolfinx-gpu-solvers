@@ -74,8 +74,8 @@ jobs:
 
           - name: ROCm
             hip_arch: gfx90a
-            # ROCm 10.2 targeting AMD MI250X (gfx90a, LUMI / ARCHER2 Booster).
-            rocm_version: "10.2"
+            # ROCm 7.2.4 targeting AMD MI250X (gfx90a, LUMI / ARCHER2 Booster).
+            rocm_version: "7.2.4"
             ubuntu_image: ubuntu:24.04
 
     container:
