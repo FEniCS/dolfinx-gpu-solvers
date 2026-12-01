@@ -42,13 +42,13 @@ jobs:
 
       # ---- C++ / CUDA (clang-format) ---------------------------------------
       - name: Install clang-format
-        run: sudo apt-get install -y clang-format
+        run: sudo apt-get install -y clang-format-18
 
       - name: Check C++ formatting with clang-format
         run: |
           find dolfinx-gpu/cpp -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.cu' \) \
             ! -path '*/CMakeFiles/*' ! -path '*/build/*' ! -path '*/_build/*' \
-            | xargs clang-format --dry-run --Werror
+            | xargs clang-format-18 --dry-run --Werror
 
   # Build the CUDA and ROCm variants using Spack and a shared build cache.
   #
