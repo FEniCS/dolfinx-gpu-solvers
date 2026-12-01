@@ -7,7 +7,7 @@
 
 #pragma once
 
-#include "util.h"
+#include "../../include/gpu_utils.h"
 
 #include <chrono>
 #include <iostream>
@@ -112,13 +112,13 @@ void time_gpu(double& accumulator, Function&& function)
 {
   if constexpr (detailed_timings)
   {
-    device_synchronize();
+    err_check(device_synchronize());
 
     const auto start = std::chrono::steady_clock::now();
 
     function();
 
-    device_synchronize();
+    err_check(device_synchronize());
 
     const auto end = std::chrono::steady_clock::now();
 

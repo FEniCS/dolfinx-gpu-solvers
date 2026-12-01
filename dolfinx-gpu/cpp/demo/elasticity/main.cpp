@@ -30,7 +30,8 @@
 #include "jacobi.h"
 #include "load.h"
 #include "p_multigrid.h"
-#include "util.h"
+
+#include "../../include/gpu_utils.h"
 
 using namespace dolfinx;
 namespace po = boost::program_options;
@@ -50,6 +51,43 @@ constexpr std::array smoothing_config = {
     SmoothingConfig{2, 3,
                     3}, // 3 pre-smoothing and 3 post-smoothing steps for P2
 };
+
+struct GPUSelection
+{
+  int local_rank;
+  int device;
+};
+
+// Pick a GPU for this rank (round-robin over the shared node) and set it as
+// current. Moved here from the former elasticity/util.h; only used by this demo.
+GPUSelection select_gpu_for_rank(MPI_Comm comm)
+{
+  MPI_Comm local_comm;
+  MPI_Comm_split_type(comm, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &local_comm);
+
+  int local_rank;
+  MPI_Comm_rank(local_comm, &local_rank);
+
+  int num_devices = 0;
+
+#if defined(__HIP__)
+  err_check(hipGetDeviceCount(&num_devices));
+  const int device = local_rank % num_devices;
+  err_check(hipSetDevice(device));
+  char pci_bus_id[32];
+  err_check(hipDeviceGetPCIBusId(pci_bus_id, sizeof(pci_bus_id), device));
+#else
+  err_check(cudaGetDeviceCount(&num_devices));
+  const int device = local_rank % num_devices;
+  err_check(cudaSetDevice(device));
+  char pci_bus_id[32];
+  err_check(cudaDeviceGetPCIBusId(pci_bus_id, sizeof(pci_bus_id), device));
+#endif
+
+  MPI_Comm_free(&local_comm);
+
+  return {local_rank, device};
+}
 
 int main(int argc, char* argv[])
 {
@@ -121,13 +159,13 @@ int main(int argc, char* argv[])
     constexpr T lambda = E * nu / ((T(1) + nu) * (T(1) - T(2) * nu));
 
     setup_timings.reset();
-    device_synchronize();
+    err_check(device_synchronize());
 
     const auto setup_start = std::chrono::high_resolution_clock::now();
 
     Hierarchy hierarchy(mesh, cell_list, boundary_facets, lambda, mu);
 
-    device_synchronize();
+    err_check(device_synchronize());
 
     const auto setup_end = std::chrono::high_resolution_clock::now();
 
@@ -195,12 +233,12 @@ int main(int argc, char* argv[])
     solve_timings.reset();
 
     const auto start_time = std::chrono::high_resolution_clock::now();
-    device_synchronize();
+    err_check(device_synchronize());
 
     const int cg_iterations
         = cg_solver.solve(fine_level, x_device, b_device, pmg_preconditioner);
 
-    device_synchronize();
+    err_check(device_synchronize());
     const auto end_time = std::chrono::high_resolution_clock::now();
 
     const double solve_time

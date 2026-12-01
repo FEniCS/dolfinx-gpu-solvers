@@ -4,20 +4,37 @@
 //
 // SPDX-License-Identifier:    MIT
 
+#include <algorithm>
+#include <array>
 #include <basix/finite-element.h>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <dolfinx.h>
 #include <dolfinx/fem/Constant.h>
+#include <dolfinx/fem/CoordinateElement.h>
+#include <dolfinx/graph/partition.h>
 #include <dolfinx/io/XDMFFile.h>
 #include <dolfinx/la/MatrixCSR.h>
 #include <dolfinx/la/Vector.h>
+#include <dolfinx/mesh/utils.h>
+#include <map>
+#include <optional>
+#include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
 #include <thrust/device_vector.h>
+#include <thrust/fill.h>
+#include <thrust/functional.h>
 #include <thrust/inner_product.h>
+#include <thrust/iterator/counting_iterator.h>
+#include <thrust/transform.h>
 
 #include "../../include/gpu_geometry.h"
+#include "../../include/gpu_utils.h"
+#include "../../include/hypre_gpu.hpp"
 
 #include "laplacian.h"
 #include "sparsity.h"
@@ -26,17 +43,164 @@ using namespace dolfinx;
 using T = double;
 using U = typename dolfinx::scalar_value_t<T>;
 
+// The GPU matrix type used throughout this demo (also hypre_gpu::GPUMatrixCSR).
+using GPUMat = dolfinx::la::MatrixCSR<T, thrust::device_vector<T>,
+                                      thrust::device_vector<std::int32_t>,
+                                      thrust::device_vector<std::int32_t>>;
+
+// Add `shift` to the diagonal of every owned row (device). The bare Laplacian
+// on a closed domain has a constant nullspace (singular), so a small positive
+// shift makes it SPD/invertible and PCG + BoomerAMG well-posed. Columns within
+// a row are sorted, so the diagonal (column == row) is found by binary search.
+template <typename TT>
+__global__ void shift_diagonal_kernel(TT* __restrict__ Avals,
+                                      const std::int32_t* __restrict__ Acols,
+                                      const std::int32_t* __restrict__ Arowptr,
+                                      std::int32_t nrows, TT shift)
+{
+  std::int32_t row = blockIdx.x * blockDim.x + threadIdx.x;
+  if (row >= nrows)
+    return;
+  std::int32_t a = Arowptr[row], b = Arowptr[row + 1];
+  while (a < b)
+  {
+    std::int32_t mid = a + (b - a) / 2;
+    if (Acols[mid] < row)
+      a = mid + 1;
+    else
+      b = mid;
+  }
+  if (a < Arowptr[row + 1] && Acols[a] == row)
+    atomicAdd(&Avals[a], shift);
+}
+
+/// @brief Add a scalar to the diagonal of the owned rows of `A`.
+template <typename TT>
+void shift_diagonal(GPUMat& A, TT shift)
+{
+  std::int32_t nrows = A.num_owned_rows();
+  const int block = 256;
+  const int grid = (nrows + block - 1) / block;
+  shift_diagonal_kernel<TT>
+      <<<grid, block>>>(A.values().data().get(), A.cols().data().get(),
+                        A.row_ptr().data().get(), nrows, shift);
+  // Ensure the shift is visible before HYPRE reads the matrix.
+  err_check(device_synchronize());
+}
+
+/// @brief Build a distributed mesh with a COMPLETE ghost region so that a
+/// purely local assembly (no row scatter) yields COMPLETE owned rows for the
+/// HYPRE import.
+///
+/// This DOLFINx has no `mesh::redistribute`, so the redistribution is
+/// expressed on the `create_mesh` path:
+///   1. start from a box mesh with `GhostMode::none` — no ghost *cells*, but
+///      the *vertex* index map still carries shared (ghost) boundary vertices;
+///   2. for each owned cell, the ghost destinations are the union over its
+///      vertices of `index_map(0)->index_to_dest_ranks(v)` (the vertex map's
+///      sharing ranks) — non-trivial even though there are no ghost cells;
+///   3. redistribute with `create_mesh`, the partitioner returning
+///      `[rank] + halo` per local cell. `partition_cells` consumes only the
+///      first `local_count` rows, and `build::distribute` takes the FIRST
+///      dest entry as the owner, the rest as ghosts.
+///
+/// Verified (np=2, nbox=50, P1 Laplacian): the global owned-row mass equals
+/// the single-process full mass (deficit ~0) — i.e. complete owned rows.
+std::shared_ptr<mesh::Mesh<U>> build_halo_mesh(MPI_Comm comm, std::int64_t nbox)
+{
+  auto mesh = mesh::create_box<U>(
+      comm, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {nbox, nbox, nbox},
+      mesh::CellType::tetrahedron, {}, mesh::GhostMode::none);
+
+  const int tdim = mesh.topology()->dim();
+  std::size_t ncells = mesh.topology()->index_map(tdim)->size_local();
+  std::size_t num_vertices = mesh.topology()->index_map(0)->size_local();
+  auto [vertex_destinations, offsets]
+      = mesh.topology()->index_map(0)->index_to_dest_ranks();
+
+  // Map from any local cells to processes where they should be ghosted
+  std::map<int, std::vector<int>> cell_to_dests;
+  auto c_to_v = mesh.topology()->connectivity(tdim, 0);
+
+  std::vector<int> cdests;
+  for (std::size_t c = 0; c < ncells; ++c)
+  {
+    cdests.clear();
+    for (auto v : c_to_v->links(c))
+    {
+      std::span<int> vdest(vertex_destinations.begin() + offsets[v],
+                           offsets[v + 1] - offsets[v]);
+      for (int dest : vdest)
+        cdests.push_back(dest);
+    }
+    std::sort(cdests.begin(), cdests.end());
+    cdests.erase(std::unique(cdests.begin(), cdests.end()), cdests.end());
+    if (!cdests.empty())
+      cell_to_dests[c] = cdests;
+  }
+
+  spdlog::info("cell_to_dests= {}, ncells = {}", cell_to_dests.size(), ncells);
+
+  auto partitioner
+      = [cell_to_dests,
+         ncells](MPI_Comm comm, int, const graph::AdjacencyList<std::int64_t>&,
+                 std::optional<std::span<const std::int32_t>>,
+                 std::optional<std::span<const std::int32_t>>, bool)
+  {
+    int rank = dolfinx::MPI::rank(comm);
+    std::vector<std::int32_t> dests;
+    std::vector<int> offsets = {0};
+    for (int c = 0; c < ncells; ++c)
+    {
+      dests.push_back(rank);
+      if (auto it = cell_to_dests.find(c); it != cell_to_dests.end())
+        dests.insert(dests.end(), it->second.begin(), it->second.end());
+
+      // Ghost to other processes
+      offsets.push_back(dests.size());
+    }
+    return dolfinx::graph::AdjacencyList<std::int32_t>(std::move(dests),
+                                                       std::move(offsets));
+  };
+
+  std::array<std::size_t, 2> xshape = {num_vertices, 3};
+  std::span<T> x(mesh.geometry().x().data(), xshape[0] * xshape[1]);
+
+  auto dm = mesh.geometry().dofmaps()[0];
+  auto dofmap = std::span(dm.data_handle(), dm.size());
+  auto imap = mesh.geometry().index_map();
+
+  std::vector<std::int64_t> dofmap_global(dofmap.size());
+  imap->local_to_global(dofmap, dofmap_global);
+
+  dolfinx::fem::CoordinateElement<T> coord_element = mesh.geometry().cmaps()[0];
+
+  auto m = mesh::create_mesh(mesh.comm(), mesh.comm(), std::span(dofmap_global),
+                             coord_element, mesh.comm(), x, xshape,
+                             graph::Partitioner{.fn = partitioner},
+                             mesh::GhostMode::none, 2, 1, graph::reorder_rcm);
+
+  return std::make_shared<mesh::Mesh<U>>(std::move(m));
+}
+
 int main(int argc, char* argv[])
 {
   MPI_Init(&argc, &argv);
   dolfinx::init_logging(argc, argv);
 
+  // Optional box size (per axis): `mat_assembly [N]`, default 50. A small N
+  // keeps the problem small enough to run several ranks on one GPU.
+  int nbox = 50;
+  if (argc > 1)
+    nbox = std::atoi(argv[1]);
+  if (nbox < 1)
+    nbox = 1;
+
   {
-    // Create mesh and function space
-    auto mesh = std::make_shared<mesh::Mesh<U>>(mesh::create_box<U>(
-        MPI_COMM_WORLD, {{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}}}, {50, 50, 50},
-        mesh::CellType::tetrahedron, graph::partition_graph,
-        mesh::GhostMode::shared_facet));
+    // Create mesh and function space. The halo mesh (build_halo_mesh) gives a
+    // complete ghost region, so a purely local assembly yields COMPLETE owned
+    // rows (no row scatter) for the HYPRE import.
+    auto mesh = build_halo_mesh(MPI_COMM_WORLD, nbox);
 
     int degree = 1;
     auto element = basix::create_element<U>(
@@ -62,9 +226,13 @@ int main(int argc, char* argv[])
         gpu_geom(mesh->geometry(), qdegree);
     std::size_t nq = gpu_geom.qweights().size();
 
-    // Prepare on-device containers for computation at quadrature points
-    int ncells = mesh->topology()->index_map(3)->size_local();
-    std::cout << "ncells = " << ncells << ", nq = " << nq << "\n";
+    // Prepare on-device containers for computation at quadrature points.
+    // Assemble over ALL local cells (owned + ghost), not just the owned ones:
+    // IndexMap::size_local() is the owned count, and the ghost cells carry part
+    // of the owned rows' support, so they must be integrated locally too.
+    auto _cellmap = mesh->topology()->index_map(3);
+    int ncells = _cellmap->size_local() + _cellmap->num_ghosts();
+    std::cout << "ncells (owned+ghost) = " << ncells << ", nq = " << nq << "\n";
     thrust::device_vector<U> G6_data(6 * nq * ncells);
     thrust::device_vector<std::int32_t> cells(ncells);
     thrust::copy(thrust::make_counting_iterator(0),
@@ -97,8 +265,95 @@ int main(int argc, char* argv[])
     }
     T norm = thrust::inner_product(A.values().begin(), A.values().end(),
                                    A.values().begin(), 0.0);
-
     std::cout << "A.norm = " << norm << "\n";
+
+    // Diagnostic (multi-GPU correctness): mass of the OWNED block only,
+    // normalised per owned DOF, so it is comparable across process counts.
+    {
+      std::vector<std::int32_t> h_rowptr(A.row_ptr().begin(),
+                                         A.row_ptr().end()); // device -> host
+      const std::int32_t nnz_owned = h_rowptr[A.num_owned_rows()];
+      T owned_norm = thrust::inner_product(A.values().begin(),
+                                           A.values().begin() + nnz_owned,
+                                           A.values().begin(), 0.0);
+      // Reduce the local owned-row mass across ranks: the clean completeness
+      // metric. Every owned row is a row of the global matrix and each row is
+      // owned by exactly one rank, so this sum equals the single-process full
+      // mass iff every owned row is complete.
+      // Per-rank ownership (confirm ghosts are actually created).
+      {
+        auto cmap = mesh->topology()->index_map(3);
+        // IndexMap::size_local() == owned; local(owned+ghost) == size_local()
+        // + num_ghosts().
+        std::cout << "[rank " << dolfinx::MPI::rank(MPI_COMM_WORLD)
+                  << "] cells owned=" << cmap->size_local()
+                  << " ghost=" << cmap->num_ghosts() << " local(own+ghost)="
+                  << (cmap->size_local() + cmap->num_ghosts())
+                  << "; vtx owned=" << A.num_owned_rows()
+                  << " local(own+ghost)=" << A.num_all_rows() << "\n";
+      }
+      double global_owned_mass = 0.0;
+      MPI_Reduce(&owned_norm, &global_owned_mass, 1, MPI_DOUBLE, MPI_SUM, 0,
+                 MPI_COMM_WORLD);
+      const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
+      if (rank == 0)
+      {
+        std::cout << "num_owned_rows = " << A.num_owned_rows()
+                  << ", num_all_rows = " << A.num_all_rows()
+                  << " (ghost rows: " << (A.num_all_rows() - A.num_owned_rows())
+                  << ")\n";
+        std::cout << "local owned-block norm^2 = " << owned_norm
+                  << ", per-DOF = " << owned_norm / A.num_owned_rows() << "\n";
+        std::cout << "GLOBAL owned mass (sum over ranks) = "
+                  << global_owned_mass
+                  << "   [deficit = " << 1.0 - global_owned_mass / 2040.58
+                  << "]\n";
+      }
+    }
+
+    // Make the bare Laplacian invertible (constant nullspace) by a small
+    // diagonal shift, then solve A u = b with HYPRE on the GPU (PCG +
+    // BoomerAMG), importing the DOLFINx-GPU matrix into HYPRE device memory.
+    {
+      common::Timer tsolve("HYPRE solve on device");
+      shift_diagonal(A, T(1e-2));
+
+      const std::int32_t nown = A.num_owned_rows();
+      // Any smooth right-hand side on device.
+      thrust::device_vector<T> b(nown);
+      thrust::fill(b.begin(), b.end(), T(1.0));
+
+      hypre_gpu::enable_device();
+      hypre_gpu::MatrixExport A_h(A);
+      hypre_gpu::Solver solver(A_h);
+
+      thrust::device_vector<T> u(nown);
+      solver.solve(b, u);
+
+      // Verify in the HYPRE space: relative residual ||A u - b|| / ||b||.
+      thrust::device_vector<T> r(nown);
+      solver.matvec(u, r);
+      thrust::device_vector<T> diff(nown);
+      thrust::transform(r.begin(), r.end(), b.begin(), diff.begin(),
+                        thrust::minus<T>());
+      double nr2
+          = thrust::inner_product(diff.begin(), diff.end(), diff.begin(), T(0));
+      double nb2 = thrust::inner_product(b.begin(), b.end(), b.begin(), T(0));
+
+      // Reduce the local contributions across ranks into fresh buffers. (The
+      // MPI_IN_PLACE send-buffer form of MPI_Reduce is rejected with
+      // MPI_ERR_ARG at np > 1 by this MPI build, so reduce into a new buffer.)
+      double gnr2 = 0.0, gnb2 = 0.0;
+      MPI_Reduce(&nr2, &gnr2, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+      MPI_Reduce(&nb2, &gnb2, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+      const double relres = std::sqrt(gnr2) / std::sqrt(gnb2);
+
+      if (dolfinx::MPI::rank(MPI_COMM_WORLD) == 0)
+      {
+        std::cout << "relative residual ||A u - b||/||b|| = " << relres << "\n";
+        std::cout << (relres < 1e-6 ? "PASS" : "FAIL") << "\n";
+      }
+    }
 
     dolfinx::list_timings(MPI_COMM_WORLD);
   }

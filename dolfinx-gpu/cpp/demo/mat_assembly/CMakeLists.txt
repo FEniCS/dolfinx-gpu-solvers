@@ -13,6 +13,8 @@ if(NOT TARGET dolfinx)
   find_package(DOLFINX REQUIRED)
 endif()
 
+find_package(HYPRE REQUIRED)
+
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 if(DEFINED ENV{CUDA_ARCH})
@@ -31,7 +33,7 @@ else()
 endif()
 
 add_executable(${PROJECT_NAME} main.cpp sparsity.cpp)
-target_link_libraries(${PROJECT_NAME} dolfinx::dolfinx)
+target_link_libraries(${PROJECT_NAME} dolfinx::dolfinx HYPRE::HYPRE)
 
 # Set C++20 standard
 set(CMAKE_CXX_EXTENSIONS OFF)
