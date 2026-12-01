@@ -15,6 +15,7 @@ if(NOT TARGET dolfinx::dolfinx)
   find_package(DOLFINX REQUIRED)
 endif()
 find_package(Boost 1.70 REQUIRED program_options)
+find_package(PETSc REQUIRED)
 
 if(DEFINED ENV{CUDA_ARCH})
   set(CMAKE_CUDA_ARCHITECTURES $ENV{CUDA_ARCH})
@@ -64,7 +65,7 @@ add_executable(${PROJECT_NAME}
   ${CMAKE_CURRENT_BINARY_DIR}/coarse_elasticity.c
 )
 
-target_link_libraries(${PROJECT_NAME} PRIVATE dolfinx::dolfinx Boost::program_options)
+target_link_libraries(${PROJECT_NAME} PRIVATE dolfinx::dolfinx Boost::program_options PETSc::PETSc)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
