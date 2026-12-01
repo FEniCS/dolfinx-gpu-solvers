@@ -683,10 +683,9 @@ public:
     VecCUDAPlaceArray(coarse_solution_petsc, solution.array().data().get());
 #endif
 
-    time_gpu(solve_timings.coarse_solve,
-             [&]() {
-               KSPSolve(coarse_solver, coarse_rhs_petsc, coarse_solution_petsc);
-             });
+    time_gpu(
+        solve_timings.coarse_solve, [&]()
+        { KSPSolve(coarse_solver, coarse_rhs_petsc, coarse_solution_petsc); });
 
 #if defined(__HIP_PLATFORM_AMD__)
     VecHIPResetArray(coarse_rhs_petsc);
