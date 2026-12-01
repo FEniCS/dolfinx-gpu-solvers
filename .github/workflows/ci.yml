@@ -112,6 +112,10 @@ jobs:
           apt-get update
           apt-get install -y ${{ matrix.cuda_nvcc_package }}
 
+      - name: Add CUDA to PATH
+        if: matrix.name == 'CUDA'
+        run: echo /usr/local/cuda/bin >> $GITHUB_PATH
+
       - name: Install ROCm compiler
         if: matrix.name == 'ROCm'
         run: |
