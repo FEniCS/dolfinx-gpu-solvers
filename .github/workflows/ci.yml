@@ -157,6 +157,15 @@ jobs:
             fenics-spack-buildcache oci://ghcr.io/fenics/spack-buildcache
           spack buildcache keys --install --trust
 
+      - name: Pin Spack package versions
+        run: |
+          . /spack/share/spack/setup-env.sh
+          # py-scikit-build-core >= 0.12 and py-nanobind >= 2.13 depend on
+          # py-vcs-versioning, which is not in spack v1.2.2's builtin repo.
+          # Pin to older versions that build cleanly with this spack release.
+          spack config --scope site add "packages:py-scikit-build-core:require:'@:0.11'"
+          spack config --scope site add "packages:py-nanobind:require:'@:2.12'"
+
       # -----------------------------------------------------------------------
       # Spack environments — one per GPU back-end
       # -----------------------------------------------------------------------
