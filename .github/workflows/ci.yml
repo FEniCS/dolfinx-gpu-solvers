@@ -70,14 +70,16 @@ jobs:
             # CUDA 13.5 nvcc, arch sm_75 (Turing). Adjust cuda_arch to match
             # the hardware you intend to run on (e.g. "80" for A100).
             cuda_nvcc_package: cuda-nvcc-13-5
+            ubuntu_image: ubuntu:26.04
 
           - name: ROCm
             hip_arch: gfx90a
             # ROCm 10.2 targeting AMD MI250X (gfx90a, LUMI / ARCHER2 Booster).
             rocm_version: "10.2"
+            ubuntu_image: ubuntu:24.04
 
     container:
-      image: ubuntu:26.04
+      image: ${{ matrix.ubuntu_image }}
       options: --user root
 
     env:
@@ -118,7 +120,7 @@ jobs:
           wget -qO - https://repo.radeon.com/rocm/rocm.gpg.key \
             | gpg --dearmor -o /usr/share/keyrings/rocm.gpg
           printf 'deb [arch=amd64 signed-by=/usr/share/keyrings/rocm.gpg] %s\n' \
-            "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} noble main" \
+            "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
             > /etc/apt/sources.list.d/rocm.list
           apt-get update
           apt-get install -y rocm-llvm hip-runtime-amd
