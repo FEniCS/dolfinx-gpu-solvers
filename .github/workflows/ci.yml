@@ -152,7 +152,7 @@ jobs:
           cd /spack-fenics && git checkout ${SPACK_PACKAGES_SHA}
           REPO_PATH=$(find /spack-fenics -name 'repo.yaml' -exec dirname {} \; | head -1)
           spack repo add "${REPO_PATH}"
-          spack compiler find --scope site
+          spack compiler find --scope site /usr/bin
 
       - name: Configure Spack build cache
         env:
