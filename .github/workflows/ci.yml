@@ -125,7 +125,13 @@ jobs:
             "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
             > /etc/apt/sources.list.d/rocm.list
           apt-get update
-          apt-get install -y rocm-llvm hip-runtime-amd
+          apt-get install -y rocm-llvm hip-runtime-amd hip-dev
+
+      - name: Add ROCm to PATH and environment
+        if: matrix.name == 'ROCm'
+        run: |
+          echo /opt/rocm/bin >> $GITHUB_PATH
+          echo ROCM_PATH=/opt/rocm >> $GITHUB_ENV
 
       # -----------------------------------------------------------------------
       # Checkout
@@ -236,4 +242,4 @@ jobs:
         run: |
           . /spack/share/spack/setup-env.sh
           spack env activate /spack-env
-          pip install --no-build-isolation -v .
+          pip install --break-system-packages --no-build-isolation -v .
