@@ -152,7 +152,7 @@ jobs:
           cd /spack-fenics && git checkout ${SPACK_PACKAGES_SHA}
           REPO_PATH=$(find /spack-fenics -name 'repo.yaml' -exec dirname {} \; | head -1)
           spack repo add "${REPO_PATH}"
-          spack compiler find --scope site /usr/bin
+          spack compiler find --scope site
 
       - name: Configure Spack build cache
         env:
@@ -186,7 +186,7 @@ jobs:
           spack -e /spack-env add py-nanobind
           spack -e /spack-env add py-fenics-ffcx@main
           spack -e /spack-env add boost+program_options
-          spack -e /spack-env add "petsc+hypre"
+          spack -e /spack-env add "petsc+hypre~fortran"
           spack -e /spack-env add hdf5@1.14.6
           spack -e /spack-env concretize -f
           spack -e /spack-env install --no-check-signature
@@ -201,8 +201,8 @@ jobs:
           spack -e /spack-env add py-nanobind
           spack -e /spack-env add py-fenics-ffcx@main
           spack -e /spack-env add boost+program_options
-          spack -e /spack-env add "petsc+hypre"
-          spack -e /spack-env add "hypre~umpire"
+          spack -e /spack-env add "petsc+hypre~fortran"
+          spack -e /spack-env add "hypre~umpire~fortran"
           spack -e /spack-env add hdf5@1.14.6
           spack -e /spack-env concretize -f
           spack -e /spack-env install --no-check-signature
