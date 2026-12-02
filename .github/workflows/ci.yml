@@ -242,4 +242,5 @@ jobs:
         run: |
           . /spack/share/spack/setup-env.sh
           spack env activate /spack-env
-          $(dirname $(which python3))/pip install --no-build-isolation -v .
+          python3 -m ensurepip
+          python3 -m pip install --no-build-isolation -v .
