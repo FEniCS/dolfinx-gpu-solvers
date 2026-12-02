@@ -183,6 +183,7 @@ jobs:
           spack env create -d /spack-env
           spack -e /spack-env add "fenics-dolfinx@main +petsc"
           spack -e /spack-env add py-fenics-dolfinx@main
+          spack -e /spack-env add py-nanobind
           spack -e /spack-env add py-fenics-ffcx@main
           spack -e /spack-env add boost+program_options
           spack -e /spack-env add "petsc+hypre"
@@ -197,6 +198,7 @@ jobs:
           spack env create -d /spack-env
           spack -e /spack-env add "fenics-dolfinx@main +petsc"
           spack -e /spack-env add py-fenics-dolfinx@main
+          spack -e /spack-env add py-nanobind
           spack -e /spack-env add py-fenics-ffcx@main
           spack -e /spack-env add boost+program_options
           spack -e /spack-env add "petsc+hypre"
