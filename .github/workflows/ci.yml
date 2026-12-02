@@ -244,4 +244,4 @@ jobs:
           spack env activate /spack-env
           python3 -m ensurepip
           python3 -m pip install scikit-build-core
-          python3 -m pip install --no-build-isolation -v .
+          python3 -m pip install --no-build-isolation --no-deps -v .
