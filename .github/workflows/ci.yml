@@ -19,7 +19,7 @@ concurrency:
 
 permissions:
   contents: read
-  packages: read  # needed to pull from the Spack build cache on ghcr.io
+  packages: write  # read: pull from Spack build cache on ghcr.io; write: push rebuilt packages
 
 jobs:
 
@@ -248,3 +248,14 @@ jobs:
           python3 -m ensurepip
           python3 -m pip install scikit-build-core
           python3 -m pip install --no-build-isolation --no-deps -v .
+
+      # -----------------------------------------------------------------------
+      # Push rebuilt packages to the shared Spack build cache (main only)
+      # -----------------------------------------------------------------------
+      - name: Push packages to Spack build cache
+        if: github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack -e /spack-env buildcache push --only package fenics-spack-buildcache
