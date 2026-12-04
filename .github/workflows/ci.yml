@@ -187,7 +187,7 @@ jobs:
           spack -e /spack-env add boost+program_options
           spack -e /spack-env add "petsc+hypre~fortran"
           spack -e /spack-env add hdf5@1.14.6
-          spack -e /spack-env add cudss
+          spack -e /spack-env add "cudss+mpi"
           spack -e /spack-env concretize -f
           spack -e /spack-env install --no-check-signature
 

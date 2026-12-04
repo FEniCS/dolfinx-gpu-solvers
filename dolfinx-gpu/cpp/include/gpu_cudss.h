@@ -72,7 +72,7 @@ void cudssSolver<MatType, VecType>::set_comm_layer(MPI_Comm& comm)
   cudssStatus_t status = cudssSetCommLayer(handle, NULL);
   if (status != CUDSS_STATUS_SUCCESS)
     throw std::runtime_error("CUDSS: error setting comm layer");
-  status = cudssDataSet(handle, data, CUDSS_DATA_COMM, &comm, sizeof(comm));
+  status = cudssDataSet(handle, data, CUDSS_DATA_COMM_HOST, &comm, sizeof(comm));
   if (status != CUDSS_STATUS_SUCCESS)
     throw std::runtime_error("CUDSS: error setting comm data");
 }
@@ -85,7 +85,7 @@ cudssSolver<MatType, VecType>::cudssSolver(MatType& A_device, VecType& b_device,
   using U = VecType::value_type;
   static_assert(std::is_same_v<T, U>, "Incompatible data types");
 
-  cudaDataType_t data_type;
+  cudssDataType_t data_type;
   if constexpr (std::is_same_v<T, double>)
     data_type = CUDA_R_64F;
   else if constexpr (std::is_same_v<T, float>)
