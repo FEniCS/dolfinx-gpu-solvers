@@ -171,6 +171,7 @@ jobs:
           # py-scikit-build-core >= 0.12 and py-nanobind >= 2.13 depend on
           # py-vcs-versioning, which is not in spack v1.2.2's builtin repo.
           # Pin to older versions that build cleanly with this spack release.
+          spack config --scope site add "packages:py-scikit-build-core:require:'@1.0:1.0.99'"
           spack config --scope site add "packages:py-nanobind:require:'@:2.12'"
 
       # -----------------------------------------------------------------------
