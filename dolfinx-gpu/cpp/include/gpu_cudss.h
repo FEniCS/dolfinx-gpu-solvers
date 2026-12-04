@@ -87,13 +87,13 @@ cudssSolver<MatType, VecType>::cudssSolver(MatType& A_device, VecType& b_device,
 
   cudssDataType_t data_type;
   if constexpr (std::is_same_v<T, double>)
-    data_type = CUDA_R_64F;
+    data_type = CUDSS_R_64F;
   else if constexpr (std::is_same_v<T, float>)
-    data_type = CUDA_R_32F;
+    data_type = CUDSS_R_32F;
   else if constexpr (std::is_same_v<T, std::complex<float>>)
-    data_type = CUDA_C_32F;
+    data_type = CUDSS_C_32F;
   else if constexpr (std::is_same_v<T, std::complex<double>>)
-    data_type = CUDA_C_64F;
+    data_type = CUDSS_C_64F;
   else
     throw std::runtime_error("CUDSS: invalid data type");
 
@@ -112,7 +112,7 @@ cudssSolver<MatType, VecType>::cudssSolver(MatType& A_device, VecType& b_device,
       A_device.index_map(1)->size_local(), A_device.cols().size(),
       (void*)(A_device.row_ptr().data().get()), NULL,
       (void*)(A_device.cols().data().get()),
-      (void*)(A_device.values().data().get()), CUDA_R_32I, data_type,
+      (void*)(A_device.values().data().get()), CUDSS_R_32I, data_type,
       CUDSS_MTYPE_GENERAL, CUDSS_MVIEW_FULL, CUDSS_BASE_ZERO);
   if (status != CUDSS_STATUS_SUCCESS)
     throw std::runtime_error("CUDSS: error wrapping MatrixCSR");
