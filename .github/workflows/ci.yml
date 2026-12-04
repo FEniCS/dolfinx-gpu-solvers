@@ -146,6 +146,7 @@ jobs:
           git clone --depth=1 --branch ${SPACK_VERSION} \
             https://github.com/spack/spack.git /spack
           . /spack/share/spack/setup-env.sh
+          spack config --scope site add "repos:builtin:branch:develop"
           # Add FEniCS custom package recipes (provides fenics-dolfinx@main etc.)
           git clone --depth=1 \
             https://github.com/fenics/spack-fenics.git /spack-fenics
@@ -168,10 +169,7 @@ jobs:
       - name: Pin Spack package versions
         run: |
           . /spack/share/spack/setup-env.sh
-          # py-scikit-build-core >= 0.12 and py-nanobind >= 2.13 depend on
-          # py-vcs-versioning, which is not in spack v1.2.2's builtin repo.
-          # Pin to older versions that build cleanly with this spack release.
-          spack config --scope site add "packages:py-scikit-build-core:require:'@1.0:1.0.99'"
+          # py-nanobind >= 2.13 depends on py-vcs-versioning; pin to avoid it.
           spack config --scope site add "packages:py-nanobind:require:'@:2.12'"
 
       # -----------------------------------------------------------------------
