@@ -72,7 +72,8 @@ void cudssSolver<MatType, VecType>::set_comm_layer(MPI_Comm& comm)
   cudssStatus_t status = cudssSetCommLayer(handle, NULL);
   if (status != CUDSS_STATUS_SUCCESS)
     throw std::runtime_error("CUDSS: error setting comm layer");
-  status = cudssDataSet(handle, data, CUDSS_DATA_COMM_HOST, &comm, sizeof(comm));
+  status
+      = cudssDataSet(handle, data, CUDSS_DATA_COMM_HOST, &comm, sizeof(comm));
   if (status != CUDSS_STATUS_SUCCESS)
     throw std::runtime_error("CUDSS: error setting comm data");
 }
@@ -112,8 +113,8 @@ cudssSolver<MatType, VecType>::cudssSolver(MatType& A_device, VecType& b_device,
       A_device.index_map(1)->size_local(), A_device.cols().size(),
       (void*)(A_device.row_ptr().data().get()), NULL,
       (void*)(A_device.cols().data().get()),
-      (void*)(A_device.values().data().get()), CUDSS_R_32I, CUDSS_R_32I, data_type,
-      CUDSS_MTYPE_GENERAL, CUDSS_MVIEW_FULL, CUDSS_BASE_ZERO);
+      (void*)(A_device.values().data().get()), CUDSS_R_32I, CUDSS_R_32I,
+      data_type, CUDSS_MTYPE_GENERAL, CUDSS_MVIEW_FULL, CUDSS_BASE_ZERO);
   if (status != CUDSS_STATUS_SUCCESS)
     throw std::runtime_error("CUDSS: error wrapping MatrixCSR");
 
