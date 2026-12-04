@@ -125,7 +125,7 @@ jobs:
             "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
             > /etc/apt/sources.list.d/rocm.list
           apt-get update
-          apt-get install -y rocm-llvm hip-runtime-amd hip-dev
+          apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev
 
       - name: Add ROCm to PATH and environment
         if: matrix.name == 'ROCm'
@@ -204,7 +204,6 @@ jobs:
           spack -e /spack-env add "petsc+hypre~fortran"
           spack -e /spack-env add "hypre~umpire~fortran"
           spack -e /spack-env add hdf5@1.14.6
-          spack -e /spack-env add rocthrust
           spack -e /spack-env concretize -f
           spack -e /spack-env install --no-check-signature
 
