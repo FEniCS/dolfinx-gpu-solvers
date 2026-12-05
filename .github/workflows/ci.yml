@@ -164,6 +164,9 @@ jobs:
             --oci-username-variable GITHUB_ACTOR \
             --oci-password-variable GITHUB_TOKEN \
             fenics-spack-buildcache oci://ghcr.io/fenics/spack-buildcache
+          spack mirror add \
+            --oci-username-variable GITHUB_ACTOR \
+            --oci-password-variable GITHUB_TOKEN \
             dolfinx-gpu-buildcache oci://ghcr.io/fenics/dolfinx-gpu-solvers-buildcache
           spack buildcache keys --install --trust
 
