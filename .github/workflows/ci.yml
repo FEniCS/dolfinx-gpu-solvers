@@ -125,7 +125,7 @@ jobs:
             "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
             > /etc/apt/sources.list.d/rocm.list
           apt-get update
-          apt-get install -y rocm-llvm hip-runtime-amd rocthrust-dev
+          apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev
 
       - name: Add ROCm to PATH and environment
         if: matrix.name == 'ROCm'
@@ -219,7 +219,9 @@ jobs:
           spack env activate /spack-env
           cd dolfinx-gpu/cpp/demo/elasticity
           mkdir _build && cd _build
-          cmake -DCMAKE_BUILD_TYPE=Release ..
+          cmake -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                ..
           make -j$(nproc)
 
       - name: Build elasticity demo (ROCm)
@@ -231,7 +233,9 @@ jobs:
           spack env activate /spack-env
           cd dolfinx-gpu/cpp/demo/elasticity
           mkdir _build && cd _build
-          cmake -DCMAKE_BUILD_TYPE=Release ..
+          cmake -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                ..
           make -j$(nproc)
 
       # -----------------------------------------------------------------------
