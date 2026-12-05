@@ -257,7 +257,7 @@ jobs:
       # Push rebuilt packages to the shared Spack build cache (main only)
       # -----------------------------------------------------------------------
       - name: Push packages to Spack build cache
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && !cancelled()
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
