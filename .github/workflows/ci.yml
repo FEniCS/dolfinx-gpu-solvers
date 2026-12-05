@@ -125,7 +125,7 @@ jobs:
             "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
             > /etc/apt/sources.list.d/rocm.list
           apt-get update
-          apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev
+          apt-get install -y rocm-llvm hip-runtime-amd rocthrust-dev
 
       - name: Add ROCm to PATH and environment
         if: matrix.name == 'ROCm'
