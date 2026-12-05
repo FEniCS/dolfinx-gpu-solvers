@@ -225,7 +225,8 @@ jobs:
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
-                ..
+                .. 2>&1
+          make VERBOSE=1 -j$(nproc) 2>&1 | grep -E "^(ld|clang\+\+|/opt/rocm|Linking|Error)" | tail -30
           make -j$(nproc)
 
       - name: Build elasticity demo (ROCm)
