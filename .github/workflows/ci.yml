@@ -1,0 +1,265 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  merge_group:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Cancel in-progress runs for the same branch (but not for pushes to main)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  packages: write  # read: pull from Spack build cache on ghcr.io; write: push rebuilt packages
+
+jobs:
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- Python (ruff) ---------------------------------------------------
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install linting tools
+        run: pip install --break-system-packages ruff clang-format
+
+      - name: Lint Python with ruff
+        run: ruff check dolfinx-gpu/python
+
+      # ---- C++ / CUDA (clang-format) ---------------------------------------
+      - name: Check C++ formatting with clang-format
+        run: |
+          find dolfinx-gpu/cpp -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.cu' \) \
+            ! -path '*/CMakeFiles/*' ! -path '*/build/*' ! -path '*/_build/*' \
+            | xargs clang-format --dry-run --Werror
+
+  # Build the CUDA and ROCm variants using Spack and a shared build cache.
+  #
+  # GitHub-hosted runners have no GPUs, so both jobs compile only.
+  #
+  # IMPORTANT: SPACK_VERSION and the fenics/spack-fenics commit (SPACK_PACKAGES_SHA)
+  # must stay in sync with the build cache at oci://ghcr.io/fenics/spack-buildcache.
+  # Update them together whenever the cache is refreshed.
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: CUDA
+            cuda_arch: "75"
+            # CUDA 13.5 nvcc, arch sm_75 (Turing). Adjust cuda_arch to match
+            # the hardware you intend to run on (e.g. "80" for A100).
+            cuda_nvcc_package: cuda-nvcc-13-5
+            ubuntu_image: ubuntu:26.04
+
+          - name: ROCm
+            hip_arch: gfx90a
+            # ROCm 7.2.4 targeting AMD MI250X (gfx90a, LUMI / ARCHER2 Booster).
+            rocm_version: "7.2.4"
+            ubuntu_image: ubuntu:24.04
+
+    container:
+      image: ${{ matrix.ubuntu_image }}
+      options: --user root
+
+    env:
+      SPACK_COLOR: always
+      SPACK_VERSION: v1.2.2
+      # Pin the FEniCS spack recipes to a known-good commit that matches the
+      # build cache. Update this together with SPACK_VERSION above.
+      SPACK_PACKAGES_SHA: main
+
+    steps:
+
+      # -----------------------------------------------------------------------
+      # Base system
+      # -----------------------------------------------------------------------
+      - name: Install base packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            bzip2 ca-certificates cmake curl file gcc g++ gfortran git gnupg2 \
+            libssl-dev make patch pkg-config python3 python3-dev python3-pip \
+            unzip wget xz-utils zlib1g-dev
+
+      # -----------------------------------------------------------------------
+      # GPU toolchains
+      # -----------------------------------------------------------------------
+      - name: Install CUDA compiler
+        if: matrix.name == 'CUDA'
+        run: |
+          wget -qO /tmp/cuda-keyring.deb \
+            https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          dpkg -i /tmp/cuda-keyring.deb
+          apt-get update
+          apt-get install -y ${{ matrix.cuda_nvcc_package }}
+
+      - name: Add CUDA to PATH
+        if: matrix.name == 'CUDA'
+        run: echo /usr/local/cuda/bin >> $GITHUB_PATH
+
+      - name: Install ROCm compiler
+        if: matrix.name == 'ROCm'
+        run: |
+          wget -qO - https://repo.radeon.com/rocm/rocm.gpg.key \
+            | gpg --dearmor -o /usr/share/keyrings/rocm.gpg
+          printf 'deb [arch=amd64 signed-by=/usr/share/keyrings/rocm.gpg] %s\n' \
+            "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
+            > /etc/apt/sources.list.d/rocm.list
+          apt-get update
+          apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev
+
+      - name: Add ROCm to PATH and environment
+        if: matrix.name == 'ROCm'
+        run: |
+          echo /opt/rocm/bin >> $GITHUB_PATH
+          echo ROCM_PATH=/opt/rocm >> $GITHUB_ENV
+
+      # -----------------------------------------------------------------------
+      # Checkout
+      # -----------------------------------------------------------------------
+      - uses: actions/checkout@v4
+
+      # -----------------------------------------------------------------------
+      # Spack
+      # -----------------------------------------------------------------------
+      - name: Set up Spack
+        run: |
+          git clone --depth=1 --branch ${SPACK_VERSION} \
+            https://github.com/spack/spack.git /spack
+          . /spack/share/spack/setup-env.sh
+          spack config --scope site add "repos:builtin:branch:develop"
+          # Add FEniCS custom package recipes (provides fenics-dolfinx@main etc.)
+          git clone --depth=1 \
+            https://github.com/fenics/spack-fenics.git /spack-fenics
+          cd /spack-fenics && git checkout ${SPACK_PACKAGES_SHA}
+          REPO_PATH=$(find /spack-fenics -name 'repo.yaml' -exec dirname {} \; | head -1)
+          spack repo add "${REPO_PATH}"
+          spack compiler find --scope site
+
+      - name: Configure Spack build cache
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack mirror add \
+            --oci-username-variable GITHUB_ACTOR \
+            --oci-password-variable GITHUB_TOKEN \
+            fenics-spack-buildcache oci://ghcr.io/fenics/spack-buildcache
+          spack buildcache keys --install --trust
+
+      - name: Pin Spack package versions
+        run: |
+          . /spack/share/spack/setup-env.sh
+          # py-nanobind >= 2.13 depends on py-vcs-versioning; pin to avoid it.
+          spack config --scope site add "packages:py-nanobind:require:'@:2.12'"
+
+      # -----------------------------------------------------------------------
+      # Spack environments — one per GPU back-end
+      # -----------------------------------------------------------------------
+      - name: Create and install Spack environment (CUDA)
+        if: matrix.name == 'CUDA'
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env create -d /spack-env
+          spack -e /spack-env add "fenics-dolfinx@main +petsc"
+          spack -e /spack-env add py-fenics-dolfinx@main
+          spack -e /spack-env add py-nanobind
+          spack -e /spack-env add py-fenics-ffcx@main
+          spack -e /spack-env add boost+program_options
+          spack -e /spack-env add "petsc+hypre~fortran"
+          spack -e /spack-env add hdf5@1.14.6
+          spack -e /spack-env add "cudss+mpi"
+          spack -e /spack-env concretize -f
+          spack -e /spack-env install --no-check-signature
+
+      - name: Create and install Spack environment (ROCm)
+        if: matrix.name == 'ROCm'
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env create -d /spack-env
+          spack -e /spack-env add "fenics-dolfinx@main +petsc"
+          spack -e /spack-env add py-fenics-dolfinx@main
+          spack -e /spack-env add py-nanobind
+          spack -e /spack-env add py-fenics-ffcx@main
+          spack -e /spack-env add boost+program_options
+          spack -e /spack-env add "petsc+hypre~fortran"
+          spack -e /spack-env add "hypre~umpire~fortran"
+          spack -e /spack-env add hdf5@1.14.6
+          spack -e /spack-env concretize -f
+          spack -e /spack-env install --no-check-signature
+
+      # -----------------------------------------------------------------------
+      # Build — elasticity demo (compile only; no GPU on GitHub runners)
+      # -----------------------------------------------------------------------
+      - name: Build elasticity demo (CUDA)
+        if: matrix.name == 'CUDA'
+        env:
+          CUDA_ARCH: ${{ matrix.cuda_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          cd dolfinx-gpu/cpp/demo/elasticity
+          mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                ..
+          make -j$(nproc)
+
+      - name: Build elasticity demo (ROCm)
+        if: matrix.name == 'ROCm'
+        env:
+          HIP_ARCH: ${{ matrix.hip_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          cd dolfinx-gpu/cpp/demo/elasticity
+          mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                ..
+          make -j$(nproc)
+
+      # -----------------------------------------------------------------------
+      # Build — Python package (CUDA only; sets GPUCPP_SUBMODULE)
+      # -----------------------------------------------------------------------
+      - name: Install Python package (CUDA)
+        if: matrix.name == 'CUDA'
+        env:
+          CUDA_ARCH: ${{ matrix.cuda_arch }}
+        working-directory: dolfinx-gpu/python
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          python3 -m ensurepip
+          python3 -m pip install scikit-build-core
+          python3 -m pip install --no-build-isolation --no-deps -v .
+
+      # -----------------------------------------------------------------------
+      # Push rebuilt packages to the shared Spack build cache (main only)
+      # -----------------------------------------------------------------------
+      - name: Push packages to Spack build cache
+        if: github.ref == 'refs/heads/main' && !cancelled()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack -e /spack-env buildcache push --only package fenics-spack-buildcache

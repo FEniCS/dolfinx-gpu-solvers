@@ -29,8 +29,8 @@ __global__ void laplacian_matinsert(
     const T* __restrict__ G_entity, const std::int32_t* __restrict__ cell_dofs,
     const int* __restrict__ cells, int ncells, int nq, int ndofs)
 {
-  const int tx = threadIdx.x;  // row dof i
-  const int ty = threadIdx.y;  // col dof j
+  const int tx = threadIdx.x; // row dof i
+  const int ty = threadIdx.y; // col dof j
 
   // Final block: threads for cells beyond ncells exit immediately.
   const int global_cell = blockIdx.x * CELLS_PER_BLOCK + threadIdx.z;

@@ -59,11 +59,13 @@ struct GPUSelection
 };
 
 // Pick a GPU for this rank (round-robin over the shared node) and set it as
-// current. Moved here from the former elasticity/util.h; only used by this demo.
+// current. Moved here from the former elasticity/util.h; only used by this
+// demo.
 GPUSelection select_gpu_for_rank(MPI_Comm comm)
 {
   MPI_Comm local_comm;
-  MPI_Comm_split_type(comm, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &local_comm);
+  MPI_Comm_split_type(comm, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL,
+                      &local_comm);
 
   int local_rank;
   MPI_Comm_rank(local_comm, &local_rank);

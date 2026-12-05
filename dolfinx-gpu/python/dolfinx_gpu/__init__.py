@@ -6,8 +6,8 @@
 
 import numpy as np
 import numpy.typing as npt
-
 from dolfinx.cpp.common import IndexMap
+
 from dolfinx_gpu import gpucpp as _cpp
 
 
