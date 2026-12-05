@@ -267,4 +267,4 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          spack -e /spack-env buildcache push --only package dolfinx-gpu-buildcache
+          spack -e /spack-env buildcache push dolfinx-gpu-buildcache
