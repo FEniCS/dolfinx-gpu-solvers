@@ -14,6 +14,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if(NOT TARGET dolfinx::dolfinx)
   find_package(DOLFINX REQUIRED)
 endif()
+find_package(Basix REQUIRED)
 find_package(Boost 1.70 REQUIRED program_options)
 
 if(DEFINED ENV{CUDA_ARCH})
@@ -64,7 +65,7 @@ add_executable(${PROJECT_NAME}
   ${CMAKE_CURRENT_BINARY_DIR}/coarse_elasticity.c
 )
 
-target_link_libraries(${PROJECT_NAME} PRIVATE dolfinx::dolfinx Boost::program_options)
+target_link_libraries(${PROJECT_NAME} PRIVATE dolfinx::dolfinx Basix::basix Boost::program_options)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)

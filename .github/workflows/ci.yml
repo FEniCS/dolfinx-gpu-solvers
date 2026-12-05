@@ -164,6 +164,10 @@ jobs:
             --oci-username-variable GITHUB_ACTOR \
             --oci-password-variable GITHUB_TOKEN \
             fenics-spack-buildcache oci://ghcr.io/fenics/spack-buildcache
+          spack mirror add \
+            --oci-username-variable GITHUB_ACTOR \
+            --oci-password-variable GITHUB_TOKEN \
+            dolfinx-gpu-buildcache oci://ghcr.io/fenics/dolfinx-gpu-solvers-buildcache
           spack buildcache keys --install --trust
 
       - name: Pin Spack package versions
@@ -257,9 +261,9 @@ jobs:
       # Push rebuilt packages to the shared Spack build cache (main only)
       # -----------------------------------------------------------------------
       - name: Push packages to Spack build cache
-        if: github.ref == 'refs/heads/main' && !cancelled()
+        if: "!cancelled()"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          spack -e /spack-env buildcache push --only package fenics-spack-buildcache
+          spack -e /spack-env buildcache push --only package dolfinx-gpu-buildcache
