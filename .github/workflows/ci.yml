@@ -164,6 +164,10 @@ jobs:
             --oci-username-variable GITHUB_ACTOR \
             --oci-password-variable GITHUB_TOKEN \
             fenics-spack-buildcache oci://ghcr.io/fenics/spack-buildcache
+          spack mirror add \
+            --oci-username-variable GITHUB_ACTOR \
+            --oci-password-variable GITHUB_TOKEN \
+            dolfinx-gpu-buildcache oci://ghcr.io/fenics/dolfinx-gpu-solvers-buildcache
           spack buildcache keys --install --trust
 
       - name: Pin Spack package versions
@@ -207,6 +211,24 @@ jobs:
           spack -e /spack-env concretize -f
           spack -e /spack-env install --no-check-signature
 
+      - name: Build basix with ROCm compiler
+        if: matrix.name == 'ROCm'
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          # spack builds basix with GCC; the HIP linker (amdclang++) may not
+          # resolve symbols from a GCC-compiled libbasix due to ABI differences.
+          # Build a second copy with amdclang++ so the ABI matches.
+          git clone --depth=1 https://github.com/FEniCS/basix.git /tmp/basix
+          mkdir /tmp/basix-build && cd /tmp/basix-build
+          cmake /tmp/basix/cpp \
+            -DCMAKE_CXX_COMPILER=amdclang++ \
+            -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_PREFIX_PATH=/spack-env/.spack-env/view \
+            -DCMAKE_INSTALL_PREFIX=/opt/hip-basix
+          make -j$(nproc)
+          make install
+
       # -----------------------------------------------------------------------
       # Build — elasticity demo (compile only; no GPU on GitHub runners)
       # -----------------------------------------------------------------------
@@ -235,6 +257,8 @@ jobs:
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                -DCMAKE_EXE_LINKER_FLAGS="-L/spack-env/.spack-env/view/lib -L/opt/hip-basix/lib" \
+                -DBasix_DIR=/opt/hip-basix/lib/cmake/basix \
                 ..
           make -j$(nproc)
 
@@ -257,9 +281,11 @@ jobs:
       # Push rebuilt packages to the shared Spack build cache (main only)
       # -----------------------------------------------------------------------
       - name: Push packages to Spack build cache
-        if: github.ref == 'refs/heads/main' && !cancelled()
+        if: "github.ref == 'refs/heads/main' && !cancelled()"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          spack -e /spack-env buildcache push --only package fenics-spack-buildcache
+          # Push all installed packages; external/system packages cannot be pushed and may error
+          spack -e /spack-env buildcache push dolfinx-gpu-buildcache || \
+            echo 'Some packages could not be pushed (expected for external/system packages)'
