@@ -391,6 +391,16 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          # Push all installed packages; external/system packages cannot be pushed and may error
-          spack -e /spack-env buildcache push dolfinx-gpu-buildcache || \
-            echo 'Some packages could not be pushed (expected for external/system packages)'
+          # Collect hashes of packages installed by spack (skip [e] external packages).
+          # Passing explicit hashes avoids PackageNotInstalledError for externals, which
+          # would otherwise abort the whole push before any package is written.
+          # --unsigned: no GPG key is configured in CI; OCI buildcaches don't need signing.
+          hashes=$(spack -e /spack-env find --no-externals --format '/{hash}' 2>/dev/null)
+          if [ -n "$hashes" ]; then
+            # SC2086: word-splitting is intentional here (each token is /hash)
+            # shellcheck disable=SC2086
+            spack -e /spack-env buildcache push --unsigned dolfinx-gpu-buildcache $hashes \
+              || echo 'Some packages could not be pushed'
+          else
+            echo 'No non-external packages to push'
+          fi
