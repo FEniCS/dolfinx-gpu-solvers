@@ -10,12 +10,19 @@ template); both must be removed.
 
 Removing requires clauses is safe for compilation: the template will still
 work, it just won't get the concept-checked diagnostics for wrong types.
+
+This script does two things:
+  1. Patches the file in-place in the spack view (following symlinks).
+  2. Also writes a patched copy to /tmp/dolfinx-cuda-fix/dolfinx/mesh/
+     so the caller can pass -I/tmp/dolfinx-cuda-fix to nvcc and always
+     get the patched header even if the in-place write was read-only.
 """
 import pathlib, re, shutil, sys, tempfile
 
-# The spack view entry may be a symlink into the read-only spack store.
-# Resolve it so we write to the real file; if the real file is read-only
-# we copy it into the view as a plain file first.
+OVERRIDE_DST = pathlib.Path(
+    "/tmp/dolfinx-cuda-fix/dolfinx/mesh/EntityMap.h"
+)
+
 view_path = pathlib.Path(
     "/spack-env/.spack-env/view/include/dolfinx/mesh/EntityMap.h"
 )
@@ -24,46 +31,30 @@ if not view_path.exists():
     sys.exit(f"ERROR: {view_path} not found — is the spack env installed?")
 
 real_path = view_path.resolve()
-print(f"EntityMap.h → {real_path}")
+print(f"EntityMap.h -> {real_path}")
 
 original = real_path.read_text()
 
-# ---------------------------------------------------------------------------
-# Strip all C++20 requires clauses.
-#
-# A requires clause occupies one or more lines:
-#   - The first line's first non-whitespace token is 'requires' followed by
-#     a space or '('.
-#   - Continuation lines (the clause spans multiple lines) are indented
-#     MORE than the 'requires' keyword's column, OR are blank.
-#   - The clause ends at the first subsequent non-blank line whose indent is
-#     NOT greater than the 'requires' indent.
-# ---------------------------------------------------------------------------
-def strip_requires(text: str) -> tuple[str, int]:
-    out = []
-    req_indent: int | None = None
-    n_removed = 0
 
+def strip_requires(text):
+    out = []
+    req_indent = None
+    n_removed = 0
     for line in text.splitlines(keepends=True):
         content = line.rstrip("\n").rstrip("\r")
         this_indent = len(content) - len(content.lstrip())
         is_blank = content.strip() == ""
-
         if req_indent is not None:
             if is_blank or this_indent > req_indent:
                 n_removed += 1
                 continue
             else:
                 req_indent = None
-
-        # Match 'requires' at any indent level (including column 0).
         if not is_blank and re.match(r"\s*requires[\s(]", line):
             req_indent = this_indent
             n_removed += 1
             continue
-
         out.append(line)
-
     return "".join(out), n_removed
 
 
@@ -71,27 +62,37 @@ patched, n = strip_requires(original)
 
 if n == 0:
     print(f"WARNING: no requires clauses found in {real_path} — check the file version.")
-    sys.exit(0)
+else:
+    # --- Attempt 1: atomic replace of the store file -----------------------
+    tmp = pathlib.Path(
+        tempfile.mktemp(dir=real_path.parent, prefix=".EntityMap.h.")
+    )
+    try:
+        tmp.write_text(patched)
+        tmp.chmod(real_path.stat().st_mode)
+        shutil.move(str(tmp), str(real_path))
+        print(f"In-place patch: replaced {real_path} (removed {n} lines)")
+    except Exception as exc:
+        tmp.unlink(missing_ok=True)
+        # --- Attempt 2: replace symlink with standalone file ---------------
+        try:
+            view_path.unlink()
+            view_path.write_text(patched)
+            print(f"In-place patch: replaced symlink with standalone copy (removed {n} lines)")
+        except Exception as exc2:
+            print(f"WARNING: in-place patch failed ({exc2}); relying on override copy only")
 
-# Write to a temp file then replace atomically, bypassing any read-only bit
-# on the original spack-store file.
-tmp = pathlib.Path(tempfile.mktemp(dir=real_path.parent, prefix=".EntityMap.h."))
-try:
-    tmp.write_text(patched)
-    tmp.chmod(real_path.stat().st_mode)
-    shutil.move(str(tmp), str(real_path))
-except Exception as e:
-    tmp.unlink(missing_ok=True)
-    # If the real (store) file is read-only, make the view entry a standalone copy.
-    print(f"NOTE: could not write to store path ({e}), writing standalone copy via view symlink")
-    view_path.unlink()          # remove the symlink
-    view_path.write_text(patched)
+# --- Always write the override copy (belt-and-suspenders) ------------------
+OVERRIDE_DST.parent.mkdir(parents=True, exist_ok=True)
+OVERRIDE_DST.write_text(patched)
+print(f"Override copy written: {OVERRIDE_DST}")
 
-# Verify
-after = view_path.read_text()
-remaining = [i+1 for i, l in enumerate(after.splitlines())
-             if re.match(r"\s*requires[\s(]", l)]
+# --- Verify the override copy is clean -------------------------------------
+remaining = [
+    i + 1
+    for i, line in enumerate(OVERRIDE_DST.read_text().splitlines())
+    if re.match(r"\s*requires[\s(]", line)
+]
 if remaining:
-    sys.exit(f"ERROR: requires clauses still present at lines {remaining} after patching!")
-
-print(f"Patched {real_path}: removed {n} requires-clause line(s), verified clean.")
+    sys.exit(f"ERROR: requires clauses still present at lines {remaining}")
+print("Verified: override copy contains no requires clauses.")
