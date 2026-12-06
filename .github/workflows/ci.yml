@@ -239,9 +239,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          # --unsigned: no GPG key is configured in CI; OCI buildcaches don't require signing.
-          # External packages are skipped automatically by spack v1.2.2.
-          spack -e /spack-env buildcache push --unsigned dolfinx-gpu-buildcache \
+          # Push only packages spack itself installed (prefix under /spack).
+          # External packages (cmake, gcc-runtime, pcre2, …) have prefixes in
+          # /usr or /opt, and spack v1.2.2 raises PackageNotInstalledError when
+          # asked to push them.  Filter them out by inspecting the install prefix.
+          spack -e /spack-env find --format "{prefix} /{hash}" 2>/dev/null \
+            | awk '$1 ~ /^\/spack/ {print $2}' \
+            | xargs -r spack -e /spack-env buildcache push --unsigned dolfinx-gpu-buildcache \
             || echo 'Some packages could not be pushed'
 
       # -----------------------------------------------------------------------
@@ -359,6 +363,8 @@ jobs:
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                -DCMAKE_EXE_LINKER_FLAGS="-L/spack-env/.spack-env/view/lib -L/opt/hip-basix/lib" \
+                -DBasix_DIR=/opt/hip-basix/lib/cmake/basix \
                 ..
           make -j$(nproc)
 
