@@ -125,7 +125,7 @@ jobs:
             "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
             > /etc/apt/sources.list.d/rocm.list
           apt-get update
-          apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev
+          apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev hipblas-dev
 
       - name: Add ROCm to PATH and environment
         if: matrix.name == 'ROCm'
@@ -230,6 +230,21 @@ jobs:
           make install
 
       # -----------------------------------------------------------------------
+      # Push rebuilt Spack packages to the build cache — runs before demo builds
+      # so the cache is always updated even when a demo fails to compile.
+      # -----------------------------------------------------------------------
+      - name: Push packages to Spack build cache
+        if: "!cancelled()"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          # --unsigned: no GPG key is configured in CI; OCI buildcaches don't require signing.
+          # External packages are skipped automatically by spack v1.2.2.
+          spack -e /spack-env buildcache push --unsigned dolfinx-gpu-buildcache \
+            || echo 'Some packages could not be pushed'
+
+      # -----------------------------------------------------------------------
       # Build — elasticity demo (compile only; no GPU on GitHub runners)
       # -----------------------------------------------------------------------
       - name: Build elasticity demo (CUDA)
@@ -251,14 +266,26 @@ jobs:
         run: |
           . /spack/share/spack/setup-env.sh
           spack env activate /spack-env
+          # nvcc's EDG frontend (CUDA 12.x) crashes with an internal assertion on
+          # C++20 'requires' clauses on constructor templates in non-template classes
+          # (update_template_param_symbol in scope_stk.c, reported at EntityMap.h:200).
+          # Patch the installed header to use equivalent SFINAE (std::enable_if_t),
+          # which EDG handles correctly.  This only modifies the CUDA build container.
+          python3 -c "
+import re, pathlib
+p = pathlib.Path('/spack-env/.spack-env/view/include/dolfinx/mesh/EntityMap.h')
+t = p.read_text()
+t = re.sub(
+    r'(  template <typename U>)\\s*\
+    requires std::is_convertible_v<std::remove_cvref_t<U>,\\s*\
+\\s*std::vector<std::int32_t>>',
+    r'\\1, std::enable_if_t<std::is_convertible_v<std::remove_cvref_t<U>, std::vector<std::int32_t>>, int> = 0>',
+    t)
+p.write_text(t)
+print('Patched EntityMap.h')
+"
           cd dolfinx-gpu/cpp/demo/dg_convect
           mkdir _build && cd _build
-          # Override CMAKE_CUDA_FLAGS to:
-          #   - drop -march=native (nvcc does not support host march flags)
-          #   - drop -g (host debug symbols make nvcc's EDG frontend track every
-          #     template instantiation location, which triggers an internal assertion
-          #     in update_template_param_symbol / scope_stk.c on DOLFINx EntityMap<>)
-          #   -lineinfo keeps device-side line info without full host debug symbols.
           cmake -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_CUDA_FLAGS="-std=c++20 -O3 -DNDEBUG --extended-lambda --expt-relaxed-constexpr -lineinfo" \
                 ..
@@ -323,10 +350,14 @@ jobs:
         run: |
           . /spack/share/spack/setup-env.sh
           spack env activate /spack-env
+          # hipblas headers: installed via apt (hipblas-dev) into /opt/rocm/include/hipblas/.
+          # Fall back to the spack-installed prefix if apt didn't put them there.
+          HIPBLAS_INC=$(spack -e /spack-env location -i hipblas 2>/dev/null || echo /opt/rocm)/include
+          echo "hipblas include: ${HIPBLAS_INC}"
           cd dolfinx-gpu/cpp/demo/dg_convect
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include -isystem /spack-env/.spack-env/view/include" \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include -isystem ${HIPBLAS_INC}" \
                 ..
           make -j$(nproc)
 
@@ -386,17 +417,3 @@ jobs:
           python3 -m pip install --no-build-isolation --no-deps -v .
 
       # -----------------------------------------------------------------------
-      # Push rebuilt packages to the shared Spack build cache (main only)
-      # -----------------------------------------------------------------------
-      - name: Push packages to Spack build cache
-        if: "!cancelled()"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          . /spack/share/spack/setup-env.sh
-          # --unsigned: no GPG key is configured in CI; OCI buildcaches don't require signing.
-          # External packages are skipped automatically by spack v1.2.2.
-          # The || echo catches any residual errors (e.g. a package already in the cache)
-          # so the step does not fail the job.
-          spack -e /spack-env buildcache push --unsigned dolfinx-gpu-buildcache \
-            || echo 'Some packages could not be pushed'
