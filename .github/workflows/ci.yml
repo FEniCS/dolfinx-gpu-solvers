@@ -236,12 +236,30 @@ jobs:
         run: |
           . /spack/share/spack/setup-env.sh
           spack env activate /spack-env
+          # Check basix library symbols are present
+          echo '=== Checking basix library ==='
+          BASIX_LIB=$(find /spack-env/.spack-env/view/lib -name 'libbasix*' 2>/dev/null | head -1)
+          if [ -n "$BASIX_LIB" ]; then
+            echo "Found: $BASIX_LIB"
+            nm -D "$BASIX_LIB" | grep -E 'create_element|compute_interpolation|make_quadrature' | head -5 \
+              || echo 'WARNING: target symbols not found in libbasix'
+          else
+            echo 'WARNING: libbasix not found in spack view'
+            find /spack-env -name 'libbasix*' 2>/dev/null || true
+          fi
+          echo '==========================='
           cd dolfinx-gpu/cpp/demo/elasticity
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                -DCMAKE_EXE_LINKER_FLAGS="-L/spack-env/.spack-env/view/lib" \
                 ..
-          make -j$(nproc)
+          # Capture verbose output to check linker flags
+          make VERBOSE=1 2>&1 | tee /tmp/build_verbose.txt || {
+            echo '=== Linker invocation (last clang++ call) ==='
+            grep -E 'clang.*demo_elasticity|lbasix|libbasix' /tmp/build_verbose.txt | tail -20
+            exit 1
+          }
 
       # -----------------------------------------------------------------------
       # Build — Python package (CUDA only; sets GPUCPP_SUBMODULE)
@@ -267,4 +285,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          spack -e /spack-env buildcache push dolfinx-gpu-buildcache
+          # Push all installed packages; external/system packages cannot be pushed and may error
+          spack -e /spack-env buildcache push dolfinx-gpu-buildcache || \
+            echo 'Some packages could not be pushed (expected for external/system packages)'
