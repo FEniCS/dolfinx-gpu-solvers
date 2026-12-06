@@ -266,24 +266,11 @@ jobs:
         run: |
           . /spack/share/spack/setup-env.sh
           spack env activate /spack-env
-          # nvcc's EDG frontend (CUDA 12.x) crashes with an internal assertion on
-          # C++20 'requires' clauses on constructor templates in non-template classes
-          # (update_template_param_symbol in scope_stk.c, reported at EntityMap.h:200).
-          # Patch the installed header to use equivalent SFINAE (std::enable_if_t),
-          # which EDG handles correctly.  This only modifies the CUDA build container.
-          python3 -c "
-import re, pathlib
-p = pathlib.Path('/spack-env/.spack-env/view/include/dolfinx/mesh/EntityMap.h')
-t = p.read_text()
-t = re.sub(
-    r'(  template <typename U>)\\s*\
-    requires std::is_convertible_v<std::remove_cvref_t<U>,\\s*\
-\\s*std::vector<std::int32_t>>',
-    r'\\1, std::enable_if_t<std::is_convertible_v<std::remove_cvref_t<U>, std::vector<std::int32_t>>, int> = 0>',
-    t)
-p.write_text(t)
-print('Patched EntityMap.h')
-"
+          # nvcc's EDG frontend (CUDA 12.x) crashes on C++20 'requires' clauses on
+          # constructor templates in non-template classes (EntityMap.h:200).
+          # Replace the requires clause with equivalent std::enable_if_t SFINAE.
+          python3 $GITHUB_WORKSPACE/.github/scripts/patch_entitymap_for_nvcc.py
+
           cd dolfinx-gpu/cpp/demo/dg_convect
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
