@@ -335,6 +335,8 @@ jobs:
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include -isystem ${HIPBLAS_INC}" \
+                -DCMAKE_EXE_LINKER_FLAGS="-L/spack-env/.spack-env/view/lib -L/opt/hip-basix/lib" \
+                -DBasix_DIR=/opt/hip-basix/lib/cmake/basix \
                 ..
           make -j$(nproc)
 
@@ -365,6 +367,8 @@ jobs:
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                -DCMAKE_EXE_LINKER_FLAGS="-L/spack-env/.spack-env/view/lib -L/opt/hip-basix/lib" \
+                -DBasix_DIR=/opt/hip-basix/lib/cmake/basix \
                 ..
           make -j$(nproc)
 
