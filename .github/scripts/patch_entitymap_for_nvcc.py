@@ -25,13 +25,16 @@ if not header.exists():
 
 text = header.read_text()
 
-# Match:
+# Match (note: group 1 captures up to but NOT including the closing '>'):
 #   template <typename U>
 #     requires std::is_convertible_v<std::remove_cvref_t<U>,
 #                                    std::vector<std::int32_t>>
+#
+# Replacement inserts the enable_if_t parameter BEFORE the closing '>',
+# producing: template <typename U, std::enable_if_t<..., int> = 0>
 pattern = (
-    r"(  template <typename U>)"
-    r"\s*\n    requires std::is_convertible_v<std::remove_cvref_t<U>,"
+    r"(  template <typename U)"
+    r">\s*\n    requires std::is_convertible_v<std::remove_cvref_t<U>,"
     r"\s*\n\s*std::vector<std::int32_t>>"
 )
 
