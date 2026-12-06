@@ -167,6 +167,7 @@ jobs:
           spack mirror add \
             --oci-username-variable GITHUB_ACTOR \
             --oci-password-variable GITHUB_TOKEN \
+            --autopush \
             dolfinx-gpu-buildcache oci://ghcr.io/fenics/dolfinx-gpu-solvers-buildcache
           spack buildcache keys --install --trust
 
@@ -228,24 +229,6 @@ jobs:
             -DCMAKE_INSTALL_PREFIX=/opt/hip-basix
           make -j$(nproc)
           make install
-
-      # -----------------------------------------------------------------------
-      # Push rebuilt Spack packages to the build cache — runs before demo builds
-      # so the cache is always updated even when a demo fails to compile.
-      # -----------------------------------------------------------------------
-      - name: Push packages to Spack build cache
-        if: "!cancelled()"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          . /spack/share/spack/setup-env.sh
-          # Push all spack-installed packages to the writable build cache.
-          # spack v1.2.2 may report PackageNotInstalledError for a handful of
-          # internal pseudo-packages (compiler-wrapper, gcc-runtime) that live
-          # outside spack's install store; that is harmless — the real packages
-          # (dolfinx, basix, petsc, …) are still pushed successfully.
-          spack -e /spack-env buildcache push --unsigned dolfinx-gpu-buildcache \
-            || echo 'Some packages could not be pushed'
 
       # -----------------------------------------------------------------------
       # Build — elasticity demo (compile only; no GPU on GitHub runners)
