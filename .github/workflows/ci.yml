@@ -400,3 +400,14 @@ jobs:
           python3 -m pip install --no-build-isolation --no-deps -v .
 
       # -----------------------------------------------------------------------
+      # Update the build-cache index so future runs can resolve packages quickly
+      # -----------------------------------------------------------------------
+      - name: Update Spack build cache index
+        if: "!cancelled()"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack buildcache update-index --unsigned dolfinx-gpu-buildcache
+
+      # -----------------------------------------------------------------------
