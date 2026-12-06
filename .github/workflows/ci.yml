@@ -408,6 +408,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          spack buildcache update-index --unsigned dolfinx-gpu-buildcache
+          spack buildcache update-index dolfinx-gpu-buildcache
 
       # -----------------------------------------------------------------------
