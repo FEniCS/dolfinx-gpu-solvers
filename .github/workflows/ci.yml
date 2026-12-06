@@ -253,11 +253,14 @@ jobs:
           spack env activate /spack-env
           cd dolfinx-gpu/cpp/demo/dg_convect
           mkdir _build && cd _build
-          # Override CMAKE_CUDA_FLAGS to drop -march=native which triggers an
-          # nvcc internal error (update_template_param_symbol) in DOLFINx
-          # EntityMap template instantiation.
+          # Override CMAKE_CUDA_FLAGS to:
+          #   - drop -march=native (nvcc does not support host march flags)
+          #   - drop -g (host debug symbols make nvcc's EDG frontend track every
+          #     template instantiation location, which triggers an internal assertion
+          #     in update_template_param_symbol / scope_stk.c on DOLFINx EntityMap<>)
+          #   -lineinfo keeps device-side line info without full host debug symbols.
           cmake -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_CUDA_FLAGS="-g -std=c++20 -O3 -DNDEBUG --extended-lambda --expt-relaxed-constexpr -lineinfo" \
+                -DCMAKE_CUDA_FLAGS="-std=c++20 -O3 -DNDEBUG --extended-lambda --expt-relaxed-constexpr -lineinfo" \
                 ..
           make -j$(nproc)
 
@@ -323,7 +326,7 @@ jobs:
           cd dolfinx-gpu/cpp/demo/dg_convect
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include -isystem /spack-env/.spack-env/view/include" \
                 ..
           make -j$(nproc)
 
@@ -386,7 +389,7 @@ jobs:
       # Push rebuilt packages to the shared Spack build cache (main only)
       # -----------------------------------------------------------------------
       - name: Push packages to Spack build cache
-        if: "github.ref == 'refs/heads/main' && !cancelled()"
+        if: "!cancelled()"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
