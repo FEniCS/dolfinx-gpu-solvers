@@ -182,6 +182,8 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Create and install Spack environment (CUDA)
         if: matrix.name == 'CUDA'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
           spack env create -d /spack-env
@@ -198,6 +200,8 @@ jobs:
 
       - name: Create and install Spack environment (ROCm)
         if: matrix.name == 'ROCm'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
           spack env create -d /spack-env
