@@ -256,15 +256,33 @@ jobs:
         run: |
           . /spack/share/spack/setup-env.sh
           spack env activate /spack-env
-          # nvcc's EDG frontend (CUDA 12.x) crashes on C++20 'requires' clauses on
-          # constructor templates in non-template classes (EntityMap.h:200).
-          # Replace the requires clause with equivalent std::enable_if_t SFINAE.
+          # nvcc's EDG frontend (CUDA 12.x) crashes on C++20 'requires' clauses in
+          # EntityMap.h.  Patch them out two ways:
+          #  1. Try to modify the file in-place (via the patch script).
+          #  2. Also write a patched copy to /tmp/dolfinx-cuda-fix and pass
+          #     -I/tmp/dolfinx-cuda-fix first so nvcc always finds the clean copy.
           python3 $GITHUB_WORKSPACE/.github/scripts/patch_entitymap_for_nvcc.py
+          mkdir -p /tmp/dolfinx-cuda-fix/dolfinx/mesh
+          python3 - << 'PYEOF'
+import pathlib, re
+src = pathlib.Path('/spack-env/.spack-env/view/include/dolfinx/mesh/EntityMap.h')
+dst = pathlib.Path('/tmp/dolfinx-cuda-fix/dolfinx/mesh/EntityMap.h')
+out, ri = [], None
+for line in src.read_text().splitlines(keepends=True):
+    c = line.rstrip(); ind = len(c) - len(c.lstrip())
+    if ri is not None:
+        if not c.strip() or ind > ri: continue
+        else: ri = None
+    if c.strip() and re.match(r'\s*requires[\s(]', line): ri = ind; continue
+    out.append(line)
+dst.write_text(''.join(out))
+print('override written:', dst)
+PYEOF
 
           cd dolfinx-gpu/cpp/demo/dg_convect
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_CUDA_FLAGS="-std=c++20 -O3 -DNDEBUG --extended-lambda --expt-relaxed-constexpr -lineinfo" \
+                -DCMAKE_CUDA_FLAGS="-I/tmp/dolfinx-cuda-fix -std=c++20 -O3 -DNDEBUG --extended-lambda --expt-relaxed-constexpr -lineinfo" \
                 ..
           make -j$(nproc)
 
