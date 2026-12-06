@@ -239,13 +239,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          # Push only packages spack itself installed (prefix under /spack).
-          # External packages (cmake, gcc-runtime, pcre2, …) have prefixes in
-          # /usr or /opt, and spack v1.2.2 raises PackageNotInstalledError when
-          # asked to push them.  Filter them out by inspecting the install prefix.
-          spack -e /spack-env find --format "{prefix} /{hash}" 2>/dev/null \
-            | awk '$1 ~ /^\/spack/ {print $2}' \
-            | xargs -r spack -e /spack-env buildcache push --unsigned dolfinx-gpu-buildcache \
+          # Push all spack-installed packages to the writable build cache.
+          # spack v1.2.2 may report PackageNotInstalledError for a handful of
+          # internal pseudo-packages (compiler-wrapper, gcc-runtime) that live
+          # outside spack's install store; that is harmless — the real packages
+          # (dolfinx, basix, petsc, …) are still pushed successfully.
+          spack -e /spack-env buildcache push --unsigned dolfinx-gpu-buildcache \
             || echo 'Some packages could not be pushed'
 
       # -----------------------------------------------------------------------

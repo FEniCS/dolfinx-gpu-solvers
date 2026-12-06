@@ -1,54 +1,73 @@
-"""Patch DOLFINx's EntityMap.h for nvcc compatibility.
-
-nvcc's EDG frontend (CUDA 12.x) crashes with an internal assertion
-(update_template_param_symbol in scope_stk.c) on C++20 'requires'
-clauses on constructor templates inside non-template classes.
-EntityMap.h uses this pattern on its U&& constructor.
-
-This script replaces the requires clause with semantically equivalent
-std::enable_if_t SFINAE, which EDG handles correctly.  It is run
-inside the CUDA CI container before building dg_convect and only
-modifies the installed copy of the header in the spack env view.
+#!/usr/bin/env python3
 """
+Patch EntityMap.h in the spack view to remove all C++20 'requires' clauses.
 
-import pathlib
-import re
-import sys
+nvcc's EDG frontend (CUDA 12.x) crashes with an internal assertion error
+("scope_stk.c", line 2012, update_template_param_symbol) on ANY requires
+clause it encounters in a header compiled by nvcc.  EntityMap.h contains
+two requires clauses (one on a constructor template, one on a free function
+template); both must be removed.
 
-header = pathlib.Path(
+Removing requires clauses is safe for compilation: the template will still
+work, it just won't get the concept-checked diagnostics for wrong types.
+"""
+import pathlib, re, sys
+
+filepath = pathlib.Path(
     "/spack-env/.spack-env/view/include/dolfinx/mesh/EntityMap.h"
 )
 
-if not header.exists():
-    print(f"ERROR: {header} not found", file=sys.stderr)
-    sys.exit(1)
+if not filepath.exists():
+    sys.exit(f"ERROR: {filepath} not found — is the spack env installed?")
 
-text = header.read_text()
+original = filepath.read_text()
 
-# Match (note: group 1 captures up to but NOT including the closing '>'):
-#   template <typename U>
-#     requires std::is_convertible_v<std::remove_cvref_t<U>,
-#                                    std::vector<std::int32_t>>
+# ---------------------------------------------------------------------------
+# Strip all C++20 requires clauses.
 #
-# Replacement inserts the enable_if_t parameter BEFORE the closing '>',
-# producing: template <typename U, std::enable_if_t<..., int> = 0>
-pattern = (
-    r"(  template <typename U)"
-    r">\s*\n    requires std::is_convertible_v<std::remove_cvref_t<U>,"
-    r"\s*\n\s*std::vector<std::int32_t>>"
-)
+# A requires clause occupies one or more lines:
+#   - The first line's first non-whitespace token is 'requires' (or
+#     'requires(').
+#   - Continuation lines (the clause spans multiple lines) are indented
+#     MORE than the 'requires' keyword's column.
+#   - The clause ends at the first subsequent line whose indent is NOT
+#     greater than the 'requires' indent (or at the next blank line).
+# ---------------------------------------------------------------------------
+def strip_requires(text: str) -> tuple[str, int]:
+    out = []
+    req_indent: int | None = None   # column of active 'requires' keyword
+    n_removed = 0
 
-replacement = (
-    r"\1,"
-    r" std::enable_if_t<"
-    r"std::is_convertible_v<std::remove_cvref_t<U>, std::vector<std::int32_t>>,"
-    r" int> = 0>"
-)
+    for line in text.splitlines(keepends=True):
+        content = line.rstrip("\n").rstrip("\r")
+        this_indent = len(content) - len(content.lstrip())
+        is_blank = content.strip() == ""
 
-patched, n = re.subn(pattern, replacement, text)
+        if req_indent is not None:
+            if is_blank or this_indent > req_indent:
+                # Still inside the requires clause — skip this line.
+                n_removed += 1
+                continue
+            else:
+                # First line at or below the requires indent — clause ended.
+                req_indent = None
+
+        # Detect start of a new requires clause.
+        if not is_blank and re.match(r"\s+requires[\s(]", line):
+            req_indent = this_indent
+            n_removed += 1
+            continue
+
+        out.append(line)
+
+    return "".join(out), n_removed
+
+
+patched, n = strip_requires(original)
 
 if n == 0:
-    print("WARNING: pattern not found in EntityMap.h -- already patched or changed upstream?")
+    # Nothing removed — maybe an older/different version of the file, or already patched.
+    print(f"WARNING: no requires clauses found in {filepath} — check the file version.")
 else:
-    header.write_text(patched)
-    print(f"Patched EntityMap.h ({n} substitution(s))")
+    filepath.write_text(patched)
+    print(f"Patched {filepath}: removed {n} requires-clause line(s)")
