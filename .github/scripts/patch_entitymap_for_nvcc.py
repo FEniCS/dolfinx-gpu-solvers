@@ -1,107 +1,134 @@
 #!/usr/bin/env python3
 """
-Patch EntityMap.h in the spack view to remove all C++20 'requires' clauses.
+Patch dolfinx headers in the spack view to remove all C++20 'requires' clauses.
 
 nvcc's EDG frontend (CUDA 12.x) crashes with an internal assertion error
 ("scope_stk.c", line 2012, update_template_param_symbol) on ANY requires
-clause it encounters in a header compiled by nvcc.  EntityMap.h contains
-two requires clauses (one on a constructor template, one on a free function
-template); both must be removed.
+clause it encounters, including those in transitively-included headers.
+dolfinx/mesh/EntityMap.h and dolfinx/graph/AdjacencyList.h both contain
+requires clauses; AdjacencyList.h is pulled in by EntityMap.h.
 
 Removing requires clauses is safe for compilation: the template will still
-work, it just won't get the concept-checked diagnostics for wrong types.
+work; it just won't get concept-checked diagnostics for wrong types.
 
-This script does two things:
-  1. Patches the file in-place in the spack view (following symlinks).
-  2. Copies the entire dolfinx/mesh/ header directory to
-     /tmp/dolfinx-cuda-fix/dolfinx/mesh/ and patches EntityMap.h there.
-     The caller passes -I/tmp/dolfinx-cuda-fix to nvcc so it finds the
-     patched EntityMap.h; all sibling headers (Topology.h etc.) are present
-     in the same directory so relative #includes resolve correctly.
+This script:
+  1. Copies the ENTIRE dolfinx/ include tree to /tmp/dolfinx-cuda-fix/dolfinx/
+     so ALL dolfinx headers (not just dolfinx/mesh/) are covered.
+  2. Strips every requires clause from every .h file in the override tree.
+  3. Verifies that no requires clauses remain.
+  The caller passes -I/tmp/dolfinx-cuda-fix first so nvcc always finds the
+  patched headers ahead of the spack view copies.
 """
-import pathlib, re, shutil, sys, tempfile
+import pathlib, re, shutil, sys
 
-MESH_SRC = pathlib.Path(
-    "/spack-env/.spack-env/view/include/dolfinx/mesh"
-)
-OVERRIDE_DIR = pathlib.Path("/tmp/dolfinx-cuda-fix/dolfinx/mesh")
-OVERRIDE_DST = OVERRIDE_DIR / "EntityMap.h"
+DOLFINX_SRC = pathlib.Path("/spack-env/.spack-env/view/include/dolfinx")
+OVERRIDE_DST = pathlib.Path("/tmp/dolfinx-cuda-fix/dolfinx")
 
-view_path = MESH_SRC / "EntityMap.h"
-
-if not view_path.exists():
-    sys.exit(f"ERROR: {view_path} not found — is the spack env installed?")
-
-real_path = view_path.resolve()
-print(f"EntityMap.h -> {real_path}")
-
-original = real_path.read_text()
+if not DOLFINX_SRC.exists():
+    sys.exit(f"ERROR: {DOLFINX_SRC} not found — is the spack env installed?")
 
 
-def strip_requires(text):
+def strip_requires(text: str) -> tuple[str, int]:
+    """Remove C++20 'requires' clauses from C++ source text.
+
+    Handles:
+    - Indentation-delimited requires clauses (the common case):
+        template <typename U>
+          requires SomeConcept<U>  <- stripped
+        void foo(U&&);             <- kept
+    - Brace-delimited requires expressions (requires requires { ... }):
+        template <typename U>
+          requires requires {      <- stripped
+            typename U::value_type;
+          }                        <- stripped (closing brace included)
+        void foo(U&&);             <- kept
+    """
     out = []
-    req_indent = None
+    req_indent = None   # indent level where requires keyword was seen
+    brace_depth = 0     # number of unclosed '{' inside the requires block
     n_removed = 0
+
     for line in text.splitlines(keepends=True):
         content = line.rstrip("\n").rstrip("\r")
         this_indent = len(content) - len(content.lstrip())
         is_blank = content.strip() == ""
+
         if req_indent is not None:
+            line_open = content.count("{")
+            line_close = content.count("}")
+
+            if brace_depth > 0:
+                # Inside a brace-delimited requires block; count braces.
+                new_depth = brace_depth + line_open - line_close
+                n_removed += 1
+                if new_depth <= 0:
+                    # This line closes the requires block -- skip it and exit.
+                    brace_depth = 0
+                    req_indent = None
+                else:
+                    brace_depth = new_depth
+                continue
+
+            # Indentation-delimited: skip continuation lines that are blank
+            # or more-indented than the requires keyword.
             if is_blank or this_indent > req_indent:
                 n_removed += 1
                 continue
             else:
+                # First line back at or less than req_indent -- requires ended.
                 req_indent = None
+                brace_depth = 0
+                # Fall through to process this line normally.
+
         if not is_blank and re.match(r"\s*requires[\s(]", line):
             req_indent = this_indent
+            # Track braces opened on the same line as 'requires'.
+            brace_depth = content.count("{") - content.count("}")
             n_removed += 1
             continue
+
         out.append(line)
+
     return "".join(out), n_removed
 
 
-patched, n = strip_requires(original)
+# -- Step 1: copy the entire dolfinx/ header tree to the override directory --
+if OVERRIDE_DST.exists():
+    shutil.rmtree(OVERRIDE_DST)
+OVERRIDE_DST.parent.mkdir(parents=True, exist_ok=True)
+# symlinks=False: resolve symlinks so we get real file content, not dangling links.
+shutil.copytree(str(DOLFINX_SRC), str(OVERRIDE_DST), symlinks=False)
+print(f"Copied {DOLFINX_SRC} -> {OVERRIDE_DST}")
 
-if n == 0:
-    print(f"WARNING: no requires clauses found in {real_path} — check the file version.")
+# -- Step 2: patch every header in the override tree -------------------------
+total_removed = 0
+patched_files = []
+for header in sorted(OVERRIDE_DST.rglob("*.h")):
+    original = header.read_text()
+    patched, n = strip_requires(original)
+    if n > 0:
+        header.write_text(patched)
+        rel = header.relative_to(OVERRIDE_DST)
+        print(f"  Patched {rel} (removed {n} lines)")
+        patched_files.append(str(rel))
+        total_removed += n
+
+if total_removed == 0:
+    print("WARNING: no requires clauses found in any dolfinx header -- check the spack install.")
 else:
-    # --- Attempt 1: atomic replace of the store file -----------------------
-    tmp = pathlib.Path(
-        tempfile.mktemp(dir=real_path.parent, prefix=".EntityMap.h.")
-    )
-    try:
-        tmp.write_text(patched)
-        tmp.chmod(real_path.stat().st_mode)
-        shutil.move(str(tmp), str(real_path))
-        print(f"In-place patch: replaced {real_path} (removed {n} lines)")
-    except Exception as exc:
-        tmp.unlink(missing_ok=True)
-        # --- Attempt 2: replace symlink with standalone file ---------------
-        try:
-            view_path.unlink()
-            view_path.write_text(patched)
-            print(f"In-place patch: replaced symlink with standalone copy (removed {n} lines)")
-        except Exception as exc2:
-            print(f"WARNING: in-place patch failed ({exc2}); relying on override copy only")
+    print(f"Override: removed {total_removed} requires-clause lines from {len(patched_files)} file(s).")
 
-# --- Copy the entire mesh header directory to the override location --------
-# This is essential: EntityMap.h uses relative #includes (e.g. "Topology.h").
-# If only EntityMap.h is in the override dir, nvcc cannot find the siblings.
-if OVERRIDE_DIR.exists():
-    shutil.rmtree(OVERRIDE_DIR)
-shutil.copytree(str(MESH_SRC), str(OVERRIDE_DIR), symlinks=False)
-print(f"Copied {MESH_SRC} -> {OVERRIDE_DIR}")
+# -- Step 3: verify no requires remain ----------------------------------------
+remaining = []
+for header in sorted(OVERRIDE_DST.rglob("*.h")):
+    for i, line in enumerate(header.read_text().splitlines(), 1):
+        if re.match(r"\s*requires[\s(]", line):
+            rel = header.relative_to(OVERRIDE_DST)
+            remaining.append(f"{rel}:{i}: {line.rstrip()}")
 
-# --- Now overwrite EntityMap.h in the copy with the patched version --------
-OVERRIDE_DST.write_text(patched)
-print(f"Override copy of EntityMap.h written: {OVERRIDE_DST}")
-
-# --- Verify the override copy is clean -------------------------------------
-remaining = [
-    i + 1
-    for i, line in enumerate(OVERRIDE_DST.read_text().splitlines())
-    if re.match(r"\s*requires[\s(]", line)
-]
 if remaining:
-    sys.exit(f"ERROR: requires clauses still present at lines {remaining}")
-print("Verified: override EntityMap.h contains no requires clauses.")
+    sys.exit(
+        "ERROR: requires clauses still present in override:\n"
+        + "\n".join(remaining)
+    )
+print("Verified: override dolfinx headers contain no requires clauses.")
