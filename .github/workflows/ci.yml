@@ -83,6 +83,8 @@ jobs:
     env:
       SPACK_COLOR: always
       SPACK_VERSION: v1.2.2
+      # PRs and merge-queue runs only read the cache; publish from main.
+      SPACK_CACHE_WRITE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
       # Pin the FEniCS spack recipes to a known-good commit that matches the
       # build cache. Update this together with SPACK_VERSION above.
       SPACK_PACKAGES_SHA: main
@@ -165,10 +167,15 @@ jobs:
             --oci-username-variable GITHUB_ACTOR \
             --oci-password-variable GITHUB_TOKEN \
             fenics-spack-buildcache oci://ghcr.io/fenics/spack-buildcache
+          # Only trusted main runs have permission to publish packages.
+          set --
+          if [ "$SPACK_CACHE_WRITE" = "true" ]; then
+            set -- --autopush
+          fi
           spack mirror add \
             --oci-username-variable GITHUB_ACTOR \
             --oci-password-variable GITHUB_TOKEN \
-            --autopush \
+            "$@" \
             dolfinx-gpu-buildcache oci://ghcr.io/fenics/dolfinx-gpu-solvers-buildcache
           spack buildcache keys --install --trust
 
@@ -414,7 +421,7 @@ jobs:
       # Update the build-cache index so future runs can resolve packages quickly
       # -----------------------------------------------------------------------
       - name: Update Spack build cache index
-        if: "!cancelled()"
+        if: "!cancelled() && env.SPACK_CACHE_WRITE == 'true'"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
