@@ -24,24 +24,66 @@ Rules for stripping:
 
 from __future__ import annotations
 
+import glob
 import re
 import shutil
 import sys
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
-# Paths
+# Locate dolfinx C++ headers
 # ---------------------------------------------------------------------------
-DOLFINX_SYSTEM_INCLUDE = Path("/usr/local/lib/python3.12/dist-packages/dolfinx")
-# Try alternative install locations if the above doesn't exist
-if not DOLFINX_SYSTEM_INCLUDE.exists():
-    for candidate in [
-        Path("/usr/local/lib/python3/dist-packages/dolfinx"),
-        Path("/usr/lib/python3/dist-packages/dolfinx"),
+
+def find_dolfinx_include() -> Path | None:
+    """Return the directory containing dolfinx C++ headers (mesh/, fem/, ...).
+
+    Tries (in order):
+      1. import dolfinx directly — works when a spack/pip env is active
+      2. the spack view include dir and site-packages
+      3. standard system dist-packages paths
+    Returns the first candidate that actually contains .h files.
+    """
+    candidates: list[Path] = []
+
+    # Method 1: import dolfinx (available after `spack env activate`)
+    try:
+        import dolfinx as _d  # noqa: PLC0415
+        pkg = Path(_d.__file__).parent
+        # Pip installs headers directly into the package dir
+        candidates.append(pkg)
+        # Some builds put them under include/dolfinx/ inside the package
+        candidates.append(pkg / "include" / "dolfinx")
+    except ImportError:
+        pass
+
+    # Method 2: spack view locations
+    for view in [Path("/spack-env/.spack-env/view")]:
+        if view.exists():
+            # C++ headers installed by fenics-dolfinx (the C++ package)
+            candidates.append(view / "include" / "dolfinx")
+            # Python package headers (py-fenics-dolfinx)
+            for sp in sorted(view.glob("lib/python*/site-packages/dolfinx"), reverse=True):
+                candidates.append(sp)
+                candidates.append(sp / "include" / "dolfinx")
+
+    # Method 3: system dist-packages / site-packages (various Python versions)
+    for pattern in [
+        "/usr/local/lib/python3*/dist-packages/dolfinx",
+        "/usr/lib/python3*/dist-packages/dolfinx",
+        "/usr/local/lib/python3*/site-packages/dolfinx",
     ]:
-        if candidate.exists():
-            DOLFINX_SYSTEM_INCLUDE = candidate
-            break
+        for m in sorted(glob.glob(pattern), reverse=True):
+            candidates.append(Path(m))
+
+    # Method 4: bare system include
+    candidates.extend([Path("/usr/local/include/dolfinx"), Path("/usr/include/dolfinx")])
+
+    for c in candidates:
+        if c.exists() and any(c.rglob("*.h")):
+            return c
+
+    return None
+
 
 OVERRIDE_DST = Path("/tmp/dolfinx-cuda-fix/dolfinx")
 
@@ -125,13 +167,14 @@ def strip_requires(text: str) -> tuple[str, int]:
 
 def main() -> None:
     # -- Step 1: locate dolfinx include dir ----------------------------------
-    include_src = DOLFINX_SYSTEM_INCLUDE
-    if not include_src.exists():
+    include_src = find_dolfinx_include()
+    if include_src is None:
         sys.exit(
-            f"ERROR: dolfinx include directory not found.\n"
-            f"Tried: {DOLFINX_SYSTEM_INCLUDE}\n"
-            "Install fenics-dolfinx or adjust DOLFINX_SYSTEM_INCLUDE."
+            "ERROR: dolfinx C++ include directory not found.\n"
+            "Ensure fenics-dolfinx is installed (via spack or pip) and that\n"
+            "the spack environment is activated before calling this script."
         )
+    print(f"Found dolfinx headers at: {include_src}")
 
     # -- Step 2: copy entire dolfinx tree to override dir -------------------
     if OVERRIDE_DST.exists():
