@@ -13,13 +13,20 @@ Rules for stripping:
         requires SomeConcept<T>
         requires (std::is_integral_v<T>)
         requires requires { ... }   <- entire brace block too
+  - Also strip nested `requires` lines inside concept bodies
+    (requires Concept<T>; type-requirements).  CUDA >=13.x accepts
+    empty requires-expressions, so stripping these is safe.
   - Do NOT strip `requires` that opens a concept body:
         concept Foo = requires(...) {
-    nor nested requirement statements inside a concept body:
-        requires SomeConstraint<T>;
-    These are distinguished by tracking braces opened by `requires(...){`
-    expressions (tagged 'R' in brace_stack).  When such a brace is on the
-    stack we are inside a concept body and inner `requires` lines are kept.
+    These never start the line (they are preceded by `= ` or similar).
+    Braces opened by `requires(...){` are tagged 'R' in brace_stack to
+    correctly track when we are inside a concept body.
+
+Usage:
+    patch_entitymap_for_nvcc.py [DOLFINX_INCLUDE_DIR]
+
+If DOLFINX_INCLUDE_DIR is given it is used directly (no auto-detection).
+Otherwise the script probes several standard locations.
 """
 
 from __future__ import annotations
@@ -37,36 +44,36 @@ from pathlib import Path
 def find_dolfinx_include() -> Path | None:
     """Return the directory containing dolfinx C++ headers (mesh/, fem/, ...).
 
-    Tries (in order):
-      1. import dolfinx directly — works when a spack/pip env is active
-      2. the spack view include dir and site-packages
-      3. standard system dist-packages paths
+    Candidates (in priority order):
+      0. Spack view include dir  — most reliable in CI
+      1. import dolfinx          — works when spack/pip env is active
+      2. Standard system paths
     Returns the first candidate that actually contains .h files.
     """
     candidates: list[Path] = []
+
+    # Method 0 (highest priority): known spack view include path
+    for view in [Path("/spack-env/.spack-env/view")]:
+        if view.exists():
+            # C++ headers installed by fenics-dolfinx (what nvcc uses)
+            candidates.append(view / "include" / "dolfinx")
+            # Python package headers (py-fenics-dolfinx may bundle a copy)
+            for sp in sorted(view.glob("lib/python*/site-packages/dolfinx"), reverse=True):
+                candidates.append(sp / "include" / "dolfinx")
+                candidates.append(sp)
 
     # Method 1: import dolfinx (available after `spack env activate`)
     try:
         import dolfinx as _d  # noqa: PLC0415
         pkg = Path(_d.__file__).parent
+        # Some builds put headers under include/dolfinx/ inside the package
+        candidates.append(pkg / "include" / "dolfinx")
         # Pip installs headers directly into the package dir
         candidates.append(pkg)
-        # Some builds put them under include/dolfinx/ inside the package
-        candidates.append(pkg / "include" / "dolfinx")
     except ImportError:
         pass
 
-    # Method 2: spack view locations
-    for view in [Path("/spack-env/.spack-env/view")]:
-        if view.exists():
-            # C++ headers installed by fenics-dolfinx (the C++ package)
-            candidates.append(view / "include" / "dolfinx")
-            # Python package headers (py-fenics-dolfinx)
-            for sp in sorted(view.glob("lib/python*/site-packages/dolfinx"), reverse=True):
-                candidates.append(sp)
-                candidates.append(sp / "include" / "dolfinx")
-
-    # Method 3: system dist-packages / site-packages (various Python versions)
+    # Method 2: system dist-packages / site-packages (various Python versions)
     for pattern in [
         "/usr/local/lib/python3*/dist-packages/dolfinx",
         "/usr/lib/python3*/dist-packages/dolfinx",
@@ -75,7 +82,7 @@ def find_dolfinx_include() -> Path | None:
         for m in sorted(glob.glob(pattern), reverse=True):
             candidates.append(Path(m))
 
-    # Method 4: bare system include
+    # Method 3: bare system include
     candidates.extend([Path("/usr/local/include/dolfinx"), Path("/usr/include/dolfinx")])
 
     for c in candidates:
@@ -92,18 +99,22 @@ def find_dolfinx_include() -> Path | None:
 def strip_requires(text: str) -> tuple[str, int]:
     """Return (patched_text, n_lines_removed).
 
-    Strips template-parameter `requires` clauses while preserving:
-      * `requires` expressions that open concept bodies (the brace is tagged 'R')
-      * nested requirement statements inside concept bodies (requires ...; lines)
+    Strips template-parameter `requires` clauses, including nested
+    type-requirement lines inside concept bodies.  The concept body
+    *opener* (e.g. ``concept C = requires(T t) {``) is always preserved
+    because it never starts the line with `requires`.
+
+    Brace tracking:
+      brace_stack entries are 'R' (opened by a requires expression) or 'O'
+      (all other opening braces).  This lets the continuation-stripping
+      logic correctly skip brace blocks inside stripped `requires requires`
+      clauses without corrupting the outer brace count.
     """
     out: list[str] = []
     req_indent: int | None = None
     brace_depth: int = 0
     brace_stack: list[str] = []
     n_removed: int = 0
-
-    def in_requires_body() -> bool:
-        return "R" in brace_stack
 
     for line in text.splitlines(keepends=True):
         content = line.rstrip("\n").rstrip("\r")
@@ -115,7 +126,9 @@ def strip_requires(text: str) -> tuple[str, int]:
             line_open = content.count("{")
             line_close = content.count("}")
             if brace_depth > 0:
-                # Inside a `requires requires { ... }` block: drop whole block
+                # Inside a `requires requires { ... }` block: drop whole block.
+                # We do NOT update brace_stack here because the entire block is
+                # being removed; the outer stack remains correct.
                 new_depth = brace_depth + line_open - line_close
                 n_removed += 1
                 if new_depth <= 0:
@@ -132,8 +145,11 @@ def strip_requires(text: str) -> tuple[str, int]:
             brace_depth = 0
 
         # --- check whether this line starts a strippable requires clause ---
-        # Only strip when NOT inside a concept body (brace_stack has no 'R')
-        if not in_requires_body() and not is_blank and re.match(r"\s*requires[\s(]", line):
+        # Strip ALL `requires` lines that begin a line (after optional
+        # whitespace), including those inside concept bodies.  CUDA >=13
+        # accepts empty requires-expressions, so stripping nested
+        # requirements is safe and necessary (EDG crashes on them too).
+        if not is_blank and re.match(r"\s*requires[\s(]", line):
             req_indent = this_indent
             brace_depth = content.count("{") - content.count("}")
             n_removed += 1
@@ -163,36 +179,48 @@ def strip_requires(text: str) -> tuple[str, int]:
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    # -- Step 1: locate dolfinx include dir ----------------------------------
-    include_src = find_dolfinx_include()
-    if include_src is None:
-        sys.exit(
-            "ERROR: dolfinx C++ include directory not found.\n"
-            "Ensure fenics-dolfinx is installed (via spack or pip) and that\n"
-            "the spack environment is activated before calling this script."
-        )
-    print(f"Found dolfinx headers at: {include_src}")
+    # -- Step 0: determine include dir (from CLI arg or auto-detect) ----------
+    if len(sys.argv) > 1:
+        include_src = Path(sys.argv[1])
+        if not include_src.exists():
+            sys.exit(f"ERROR: specified dolfinx include path does not exist: {include_src}")
+        print(f"Using specified dolfinx headers at: {include_src}")
+    else:
+        include_src = find_dolfinx_include()
+        if include_src is None:
+            sys.exit(
+                "ERROR: dolfinx C++ include directory not found.\n"
+                "Ensure fenics-dolfinx is installed (via spack or pip) and that\n"
+                "the spack environment is activated before calling this script.\n"
+                "You can also pass the include directory as an explicit argument:\n"
+                "  python3 patch_entitymap_for_nvcc.py /path/to/dolfinx/include/dolfinx"
+            )
+        print(f"Found dolfinx headers at: {include_src}")
 
-    # -- Step 2: patch .h files in-place ------------------------------------
+    # -- Step 1: patch .h files in-place ------------------------------------
     # Patching in-place avoids any include-path ordering issues with nvcc.
     # Safe in an ephemeral CI container; the spack view is not persistent.
     patched_count = 0
     for header in sorted(include_src.rglob("*.h")):
-        original = header.read_text()
+        # Resolve through any symlinks so we patch the actual file on disk
+        # (spack views use symlinks; following them patches the spack store).
+        actual = header.resolve()
+        original = actual.read_text()
         patched, n = strip_requires(original)
         if n > 0:
-            header.write_text(patched)
+            actual.write_text(patched)
             rel = header.relative_to(include_src)
             print(f"  patched {rel}: removed {n} requires clause(s)")
             patched_count += 1
 
     print(f"Patched {patched_count} header(s).")
 
-    # -- Step 3: verify no strippable requires remain -----------------------
+    # -- Step 2: verify no strippable requires remain -----------------------
     # Run strip_requires a second time; a correct patch leaves nothing to strip.
     remaining_issues = []
     for header in sorted(include_src.rglob("*.h")):
-        _, n = strip_requires(header.read_text())
+        actual = header.resolve()
+        _, n = strip_requires(actual.read_text())
         if n > 0:
             rel = header.relative_to(include_src)
             remaining_issues.append(

@@ -245,9 +245,10 @@ jobs:
           spack env activate /spack-env
           # nvcc's EDG frontend (CUDA 12.x/13.x) crashes on C++20 'requires'
           # clauses in template parameter positions (scope_stk.c:2012).
-          # The patch script strips those clauses in-place from the installed
-          # dolfinx headers so every CUDA demo in this job is covered.
-          python3 $GITHUB_WORKSPACE/.github/scripts/patch_entitymap_for_nvcc.py
+          # Pass the spack view include path explicitly so the script patches
+          # the C++ headers nvcc uses, not the Python package's bundled copy.
+          python3 $GITHUB_WORKSPACE/.github/scripts/patch_entitymap_for_nvcc.py \
+            /spack-env/.spack-env/view/include/dolfinx
 
       # Build — elasticity demo (compile only; no GPU on GitHub runners)
       # -----------------------------------------------------------------------
