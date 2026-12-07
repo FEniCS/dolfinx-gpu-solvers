@@ -13,6 +13,8 @@ if(NOT TARGET dolfinx)
   find_package(DOLFINX REQUIRED)
 endif()
 
+find_package(Basix REQUIRED)
+
 if(DEFINED ENV{SCALAR_TYPE})
   set(SCALAR_TYPE $ENV{SCALAR_TYPE})
 else()
@@ -68,7 +70,7 @@ add_executable(${PROJECT_NAME}
 
 target_compile_definitions(${PROJECT_NAME} PUBLIC SCALAR_${SCALAR_TYPE})
 
-target_link_libraries(${PROJECT_NAME} dolfinx::dolfinx ${GPUBLAS})
+target_link_libraries(${PROJECT_NAME} dolfinx::dolfinx Basix::basix ${GPUBLAS})
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)

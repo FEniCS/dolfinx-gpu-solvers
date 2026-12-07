@@ -13,6 +13,8 @@ if(NOT TARGET dolfinx)
   find_package(DOLFINX REQUIRED)
 endif()
 
+find_package(Basix REQUIRED)
+
 add_custom_command(
   OUTPUT poisson.c
   COMMAND ffcx ${CMAKE_CURRENT_SOURCE_DIR}/poisson.py
@@ -39,7 +41,7 @@ endif()
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 add_executable(${PROJECT_NAME} main.cpp ${CMAKE_CURRENT_BINARY_DIR}/poisson.c)
-target_link_libraries(${PROJECT_NAME} dolfinx::dolfinx)
+target_link_libraries(${PROJECT_NAME} dolfinx::dolfinx Basix::basix)
 
 # Set C++20 standard
 set(CMAKE_CXX_EXTENSIONS OFF)
