@@ -174,6 +174,33 @@ def strip_requires(text: str) -> tuple[str, int]:
     return "".join(out), n_removed
 
 
+
+
+def strip_concept_auto(text: str) -> tuple[str, int]:
+    """Replace abbreviated-template concept constraints with plain `auto`.
+
+    C++20 abbreviated function templates use syntax like::
+
+        void f(CellRange auto&& x);
+
+    which is equivalent to a template parameter constrained by ``CellRange``.
+    nvcc's EDG frontend crashes while completing a class whose member function
+    uses this syntax (same scope_stk.c:2012 assertion as with explicit
+    ``requires``).  Stripping the concept name and leaving ``auto`` is safe:
+    the function body will still fail to compile if the type is wrong, so
+    behaviour is unchanged for correct call sites.
+
+    Only concept names that start with an uppercase letter are matched, which
+    avoids false positives from plain ``auto``, ``const auto``, etc.
+    """
+    # Matches e.g. "CellRange auto" or "std::CellRange auto" but NOT
+    # "const auto" / "static auto" / "decltype(auto)".
+    _CONCEPT_AUTO = re.compile(
+        r'\b([A-Z][A-Za-z0-9_]*(?:::[A-Za-z0-9_]+)?)\s+auto\b'
+    )
+    patched, n = _CONCEPT_AUTO.subn("auto", text)
+    return patched, n
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -214,21 +241,31 @@ def main() -> None:
         # (spack views use symlinks; following them patches the spack store).
         actual = header.resolve()
         original = actual.read_text()
-        patched, n = strip_requires(original)
+        patched, n_req = strip_requires(original)
+        patched, n_ca = strip_concept_auto(patched)
+        n = n_req + n_ca
         if n > 0:
             actual.write_text(patched)
             rel = header.relative_to(include_src)
-            print(f"  patched {rel}: removed {n} requires clause(s)")
+            detail = []
+            if n_req:
+                detail.append(f"{n_req} requires clause(s)")
+            if n_ca:
+                detail.append(f"{n_ca} concept-auto param(s)")
+            print(f"  patched {rel}: removed {', '.join(detail)}")
             patched_count += 1
 
     print(f"Patched {patched_count} header(s).")
 
-    # -- Step 2: verify no strippable requires remain -----------------------
-    # Run strip_requires a second time; a correct patch leaves nothing to strip.
+    # -- Step 2: verify no strippable requires or concept-auto params remain --
+    # Run the transforms a second time; a correct patch leaves nothing to strip.
     remaining_issues = []
     for header in sorted(scan_root.rglob("*.h")):
         actual = header.resolve()
-        _, n = strip_requires(actual.read_text())
+        body = actual.read_text()
+        _, n_req = strip_requires(body)
+        _, n_ca = strip_concept_auto(body)
+        n = n_req + n_ca
         if n > 0:
             rel = header.relative_to(include_src)
             remaining_issues.append(
