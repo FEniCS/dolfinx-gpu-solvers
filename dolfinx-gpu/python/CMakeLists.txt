@@ -85,17 +85,23 @@ endif()
 
 if(DEFINED ENV{HIP_ARCH})
   set_source_files_properties(wrappers/gpu.cu PROPERTIES LANGUAGE HIP)
-  # Match the Clang ABI used when building the pre-compiled basix in the
-  # spack buildcache (Clang 17 std::array mangling)
-  set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -fclang-abi-compat=17")
-  # Locate hipsparse directly rather than via find_package(hipsparse).
-  # hipsparse-config.cmake calls find_dependency(hip), which checks for
-  # /opt/rocm/bin/hipcc; that binary may not be installed even when hipsparse
-  # itself is present.  Using find_library bypasses the broken cmake chain.
+  # Locate ROCm root first so we can reference it in CMAKE_HIP_FLAGS.
   set(_rocm_root "$ENV{ROCM_PATH}")
   if(NOT _rocm_root)
     set(_rocm_root "/opt/rocm")
   endif()
+  # -fclang-abi-compat=17: match Clang ABI of pre-compiled basix in spack
+  #   buildcache (Clang 17 std::array mangling).
+  # -I${_rocm_root}/include: system /usr/include/hip/ may contain ROCm 6.x
+  #   headers that use __AMDGCN_WAVEFRONT_SIZE — a macro removed in ROCm 7.x.
+  #   rocprim 7.2.4 also uses __hip_assert which is absent from those old
+  #   headers.  This -I makes the ROCm 7.2.4 headers win over the stale
+  #   system ones.
+  set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -fclang-abi-compat=17 -I${_rocm_root}/include")
+  # Locate hipsparse directly rather than via find_package(hipsparse).
+  # hipsparse-config.cmake calls find_dependency(hip), which checks for
+  # /opt/rocm/bin/hipcc; that binary may not be installed even when hipsparse
+  # itself is present.  Using find_library bypasses the broken cmake chain.
   find_library(HIPSPARSE_LIB
     NAMES hipsparse
     PATHS "${_rocm_root}/lib" "${_rocm_root}/lib64"
@@ -106,8 +112,6 @@ if(DEFINED ENV{HIP_ARCH})
   endif()
   target_link_libraries(gpucpp PRIVATE dolfinx::dolfinx)
   target_link_libraries(gpucpp PRIVATE "${HIPSPARSE_LIB}")
-  # Ensure ROCm headers are on the include path (the HIP compiler normally
-  # adds this automatically, but be explicit as a fallback)
   target_include_directories(gpucpp SYSTEM PRIVATE "${_rocm_root}/include")
 endif()
 
