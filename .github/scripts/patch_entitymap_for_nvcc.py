@@ -13,19 +13,21 @@ work, it just won't get the concept-checked diagnostics for wrong types.
 
 This script does two things:
   1. Patches the file in-place in the spack view (following symlinks).
-  2. Also writes a patched copy to /tmp/dolfinx-cuda-fix/dolfinx/mesh/
-     so the caller can pass -I/tmp/dolfinx-cuda-fix to nvcc and always
-     get the patched header even if the in-place write was read-only.
+  2. Copies the entire dolfinx/mesh/ header directory to
+     /tmp/dolfinx-cuda-fix/dolfinx/mesh/ and patches EntityMap.h there.
+     The caller passes -I/tmp/dolfinx-cuda-fix to nvcc so it finds the
+     patched EntityMap.h; all sibling headers (Topology.h etc.) are present
+     in the same directory so relative #includes resolve correctly.
 """
 import pathlib, re, shutil, sys, tempfile
 
-OVERRIDE_DST = pathlib.Path(
-    "/tmp/dolfinx-cuda-fix/dolfinx/mesh/EntityMap.h"
+MESH_SRC = pathlib.Path(
+    "/spack-env/.spack-env/view/include/dolfinx/mesh"
 )
+OVERRIDE_DIR = pathlib.Path("/tmp/dolfinx-cuda-fix/dolfinx/mesh")
+OVERRIDE_DST = OVERRIDE_DIR / "EntityMap.h"
 
-view_path = pathlib.Path(
-    "/spack-env/.spack-env/view/include/dolfinx/mesh/EntityMap.h"
-)
+view_path = MESH_SRC / "EntityMap.h"
 
 if not view_path.exists():
     sys.exit(f"ERROR: {view_path} not found — is the spack env installed?")
@@ -82,10 +84,17 @@ else:
         except Exception as exc2:
             print(f"WARNING: in-place patch failed ({exc2}); relying on override copy only")
 
-# --- Always write the override copy (belt-and-suspenders) ------------------
-OVERRIDE_DST.parent.mkdir(parents=True, exist_ok=True)
+# --- Copy the entire mesh header directory to the override location --------
+# This is essential: EntityMap.h uses relative #includes (e.g. "Topology.h").
+# If only EntityMap.h is in the override dir, nvcc cannot find the siblings.
+if OVERRIDE_DIR.exists():
+    shutil.rmtree(OVERRIDE_DIR)
+shutil.copytree(str(MESH_SRC), str(OVERRIDE_DIR), symlinks=False)
+print(f"Copied {MESH_SRC} -> {OVERRIDE_DIR}")
+
+# --- Now overwrite EntityMap.h in the copy with the patched version --------
 OVERRIDE_DST.write_text(patched)
-print(f"Override copy written: {OVERRIDE_DST}")
+print(f"Override copy of EntityMap.h written: {OVERRIDE_DST}")
 
 # --- Verify the override copy is clean -------------------------------------
 remaining = [
@@ -95,4 +104,4 @@ remaining = [
 ]
 if remaining:
     sys.exit(f"ERROR: requires clauses still present at lines {remaining}")
-print("Verified: override copy contains no requires clauses.")
+print("Verified: override EntityMap.h contains no requires clauses.")
