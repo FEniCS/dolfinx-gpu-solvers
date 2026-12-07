@@ -1,3 +1,4 @@
+#include <iostream>
 
 #include "geometry.h"
 #include <basix/finite-element.h>

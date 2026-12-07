@@ -125,7 +125,8 @@ jobs:
             "https://repo.radeon.com/rocm/apt/${{ matrix.rocm_version }} $(. /etc/os-release && echo $UBUNTU_CODENAME) main" \
             > /etc/apt/sources.list.d/rocm.list
           apt-get update
-          apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev
+          apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev hipblas-dev hipsparse-dev
+          rm -rf /usr/include/hip
 
       - name: Add ROCm to PATH and environment
         if: matrix.name == 'ROCm'
@@ -167,6 +168,7 @@ jobs:
           spack mirror add \
             --oci-username-variable GITHUB_ACTOR \
             --oci-password-variable GITHUB_TOKEN \
+            --autopush \
             dolfinx-gpu-buildcache oci://ghcr.io/fenics/dolfinx-gpu-solvers-buildcache
           spack buildcache keys --install --trust
 
@@ -181,6 +183,8 @@ jobs:
       # -----------------------------------------------------------------------
       - name: Create and install Spack environment (CUDA)
         if: matrix.name == 'CUDA'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
           spack env create -d /spack-env
@@ -197,6 +201,8 @@ jobs:
 
       - name: Create and install Spack environment (ROCm)
         if: matrix.name == 'ROCm'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
           spack env create -d /spack-env
@@ -224,12 +230,27 @@ jobs:
           cmake /tmp/basix/cpp \
             -DCMAKE_CXX_COMPILER=amdclang++ \
             -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_CXX_FLAGS="-fclang-abi-compat=17" \
             -DCMAKE_PREFIX_PATH=/spack-env/.spack-env/view \
             -DCMAKE_INSTALL_PREFIX=/opt/hip-basix
           make -j$(nproc)
           make install
 
       # -----------------------------------------------------------------------
+      # Build — patch dolfinx headers for nvcc, then build demos
+      # -----------------------------------------------------------------------
+      - name: Patch dolfinx headers for nvcc (CUDA)
+        if: matrix.name == 'CUDA'
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          # nvcc's EDG frontend (CUDA 12.x/13.x) crashes on C++20 'requires'
+          # clauses in template parameter positions (scope_stk.c:2012).
+          # Pass the spack view include path explicitly so the script patches
+          # the C++ headers nvcc uses, not the Python package's bundled copy.
+          python3 $GITHUB_WORKSPACE/.github/scripts/patch_entitymap_for_nvcc.py \
+            /spack-env/.spack-env/view/include/dolfinx
+
       # Build — elasticity demo (compile only; no GPU on GitHub runners)
       # -----------------------------------------------------------------------
       - name: Build elasticity demo (CUDA)
@@ -241,9 +262,57 @@ jobs:
           spack env activate /spack-env
           cd dolfinx-gpu/cpp/demo/elasticity
           mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release ..
+          make -j$(nproc)
+
+      - name: Build dg_convect demo (CUDA)
+        if: matrix.name == 'CUDA'
+        env:
+          CUDA_ARCH: ${{ matrix.cuda_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          cd dolfinx-gpu/cpp/demo/dg_convect
+          mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                -DCMAKE_CUDA_FLAGS="-std=c++20 -O3 -DNDEBUG --extended-lambda --expt-relaxed-constexpr -lineinfo" \
                 ..
+          make -j$(nproc)
+
+      - name: Build heat_equation demo (CUDA)
+        if: matrix.name == 'CUDA'
+        env:
+          CUDA_ARCH: ${{ matrix.cuda_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          cd dolfinx-gpu/cpp/demo/heat_equation
+          mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release ..
+          make -j$(nproc)
+
+      - name: Build mat_assembly demo (CUDA)
+        if: matrix.name == 'CUDA'
+        env:
+          CUDA_ARCH: ${{ matrix.cuda_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          cd dolfinx-gpu/cpp/demo/mat_assembly
+          mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release ..
+          make -j$(nproc)
+
+      - name: Build petsc_hypre demo (CUDA)
+        if: matrix.name == 'CUDA'
+        env:
+          CUDA_ARCH: ${{ matrix.cuda_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          cd dolfinx-gpu/cpp/demo/petsc_hypre
+          mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release ..
           make -j$(nproc)
 
       - name: Build elasticity demo (ROCm)
@@ -262,8 +331,60 @@ jobs:
                 ..
           make -j$(nproc)
 
+      - name: Build dg_convect demo (ROCm)
+        if: matrix.name == 'ROCm'
+        env:
+          HIP_ARCH: ${{ matrix.hip_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          # hipblas headers: installed via apt (hipblas-dev) into /opt/rocm/include/hipblas/.
+          # Fall back to the spack-installed prefix if apt didn't put them there.
+          HIPBLAS_INC=$(spack -e /spack-env location -i hipblas 2>/dev/null || echo /opt/rocm)/include
+          echo "hipblas include: ${HIPBLAS_INC}"
+          cd dolfinx-gpu/cpp/demo/dg_convect
+          mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include -isystem ${HIPBLAS_INC}" \
+                -DCMAKE_EXE_LINKER_FLAGS="-L/spack-env/.spack-env/view/lib -L/opt/hip-basix/lib" \
+                -DBasix_DIR=/opt/hip-basix/lib/cmake/basix \
+                ..
+          make -j$(nproc)
+
+      - name: Build mat_assembly demo (ROCm)
+        if: matrix.name == 'ROCm'
+        env:
+          HIP_ARCH: ${{ matrix.hip_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          cd dolfinx-gpu/cpp/demo/mat_assembly
+          mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                -DCMAKE_EXE_LINKER_FLAGS="-L/spack-env/.spack-env/view/lib -L/opt/hip-basix/lib" \
+                -DBasix_DIR=/opt/hip-basix/lib/cmake/basix \
+                ..
+          make -j$(nproc)
+
+      - name: Build petsc_hypre demo (ROCm)
+        if: matrix.name == 'ROCm'
+        env:
+          HIP_ARCH: ${{ matrix.hip_arch }}
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          cd dolfinx-gpu/cpp/demo/petsc_hypre
+          mkdir _build && cd _build
+          cmake -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_HIP_FLAGS="-isystem /opt/rocm/include" \
+                -DCMAKE_EXE_LINKER_FLAGS="-L/spack-env/.spack-env/view/lib -L/opt/hip-basix/lib" \
+                -DBasix_DIR=/opt/hip-basix/lib/cmake/basix \
+                ..
+          make -j$(nproc)
+
       # -----------------------------------------------------------------------
-      # Build — Python package (CUDA only; sets GPUCPP_SUBMODULE)
+      # Build — Python package
       # -----------------------------------------------------------------------
       - name: Install Python package (CUDA)
         if: matrix.name == 'CUDA'
@@ -277,15 +398,27 @@ jobs:
           python3 -m pip install scikit-build-core
           python3 -m pip install --no-build-isolation --no-deps -v .
 
+      - name: Install Python package (ROCm)
+        if: matrix.name == 'ROCm'
+        env:
+          HIP_ARCH: ${{ matrix.hip_arch }}
+        working-directory: dolfinx-gpu/python
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          python3 -m ensurepip
+          python3 -m pip install scikit-build-core
+          python3 -m pip install --no-build-isolation --no-deps -v .
+
       # -----------------------------------------------------------------------
-      # Push rebuilt packages to the shared Spack build cache (main only)
+      # Update the build-cache index so future runs can resolve packages quickly
       # -----------------------------------------------------------------------
-      - name: Push packages to Spack build cache
-        if: "github.ref == 'refs/heads/main' && !cancelled()"
+      - name: Update Spack build cache index
+        if: "!cancelled()"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           . /spack/share/spack/setup-env.sh
-          # Push all installed packages; external/system packages cannot be pushed and may error
-          spack -e /spack-env buildcache push dolfinx-gpu-buildcache || \
-            echo 'Some packages could not be pushed (expected for external/system packages)'
+          spack buildcache update-index dolfinx-gpu-buildcache
+
+      # -----------------------------------------------------------------------

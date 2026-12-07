@@ -3,6 +3,7 @@
 #include <thrust/device_vector.h>
 #include <thrust/functional.h>
 #include <thrust/sort.h>
+#include <thrust/tuple.h>
 #include <vector>
 
 namespace
