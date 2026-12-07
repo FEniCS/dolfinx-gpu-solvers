@@ -84,8 +84,19 @@ if(DEFINED ENV{CUDA_ARCH})
 endif()
 
 if(DEFINED ENV{HIP_ARCH})
+  # Add ROCm to the prefix path so find_package can locate hipsparse
+  if(DEFINED ENV{ROCM_PATH})
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{ROCM_PATH}")
+  else()
+    list(APPEND CMAKE_PREFIX_PATH "/opt/rocm")
+  endif()
   set_source_files_properties(wrappers/gpu.cu PROPERTIES LANGUAGE HIP)
+  # Match the Clang ABI used when building the pre-compiled basix in the
+  # spack buildcache (Clang 17 std::array mangling)
+  set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -fclang-abi-compat=17")
+  find_package(hipsparse REQUIRED)
   target_link_libraries(gpucpp PRIVATE dolfinx::dolfinx)
+  target_link_libraries(gpucpp PRIVATE roc::hipsparse)
 endif()
 
 find_package(DOLFINX REQUIRED CONFIG)

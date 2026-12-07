@@ -200,8 +200,16 @@ def main() -> None:
     # -- Step 1: patch .h files in-place ------------------------------------
     # Patching in-place avoids any include-path ordering issues with nvcc.
     # Safe in an ephemeral CI container; the spack view is not persistent.
+    #
+    # Restrict to mesh/ only.  fem/DirichletBC.h uses requires(!is_same_v<...>)
+    # for exclusive overload selection; stripping it causes infinite constructor
+    # delegation.  The scope_stk.c:2012 crash is caused by is_convertible_v<>
+    # (which uses a nested requires internally) in template-head position — a
+    # pattern found in mesh/ headers.  Leave fem/ and other sub-dirs alone.
+    mesh_dir = include_src / "mesh"
+    scan_root = mesh_dir if mesh_dir.exists() else include_src
     patched_count = 0
-    for header in sorted(include_src.rglob("*.h")):
+    for header in sorted(scan_root.rglob("*.h")):
         # Resolve through any symlinks so we patch the actual file on disk
         # (spack views use symlinks; following them patches the spack store).
         actual = header.resolve()
@@ -218,7 +226,7 @@ def main() -> None:
     # -- Step 2: verify no strippable requires remain -----------------------
     # Run strip_requires a second time; a correct patch leaves nothing to strip.
     remaining_issues = []
-    for header in sorted(include_src.rglob("*.h")):
+    for header in sorted(scan_root.rglob("*.h")):
         actual = header.resolve()
         _, n = strip_requires(actual.read_text())
         if n > 0:
