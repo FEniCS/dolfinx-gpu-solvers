@@ -126,6 +126,7 @@ jobs:
             > /etc/apt/sources.list.d/rocm.list
           apt-get update
           apt-get install -y rocm-llvm hip-runtime-amd hip-dev rocthrust-dev hipblas-dev hipsparse-dev
+          rm -rf /usr/include/hip
 
       - name: Add ROCm to PATH and environment
         if: matrix.name == 'ROCm'
