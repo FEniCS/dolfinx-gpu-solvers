@@ -229,6 +229,7 @@ jobs:
           cmake /tmp/basix/cpp \
             -DCMAKE_CXX_COMPILER=amdclang++ \
             -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_CXX_FLAGS="-fclang-abi-compat=17" \
             -DCMAKE_PREFIX_PATH=/spack-env/.spack-env/view \
             -DCMAKE_INSTALL_PREFIX=/opt/hip-basix
           make -j$(nproc)

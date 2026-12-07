@@ -1,134 +1,175 @@
 #!/usr/bin/env python3
 """
-Patch dolfinx headers in the spack view to remove all C++20 'requires' clauses.
+Patch dolfinx headers so nvcc (EDG frontend) can compile them.
 
-nvcc's EDG frontend (CUDA 12.x) crashes with an internal assertion error
-("scope_stk.c", line 2012, update_template_param_symbol) on ANY requires
-clause it encounters, including those in transitively-included headers.
-dolfinx/mesh/EntityMap.h and dolfinx/graph/AdjacencyList.h both contain
-requires clauses; AdjacencyList.h is pulled in by EntityMap.h.
+nvcc's EDG frontend crashes on C++20 `requires` clauses in template
+parameter positions (scope_stk.c:2012).  The fix is to strip those
+clauses from a *copy* of the headers placed in an override directory
+that is searched first by nvcc.
 
-Removing requires clauses is safe for compilation: the template will still
-work; it just won't get concept-checked diagnostics for wrong types.
-
-This script:
-  1. Copies the ENTIRE dolfinx/ include tree to /tmp/dolfinx-cuda-fix/dolfinx/
-     so ALL dolfinx headers (not just dolfinx/mesh/) are covered.
-  2. Strips every requires clause from every .h file in the override tree.
-  3. Verifies that no requires clauses remain.
-  The caller passes -I/tmp/dolfinx-cuda-fix first so nvcc always finds the
-  patched headers ahead of the spack view copies.
+Rules for stripping:
+  - Strip lines where `requires` appears at the start (after whitespace),
+    i.e. template-parameter constraints such as:
+        requires SomeConcept<T>
+        requires (std::is_integral_v<T>)
+        requires requires { ... }   <- entire brace block too
+  - Do NOT strip `requires` that opens a concept body:
+        concept Foo = requires(...) {
+    nor nested requirement statements inside a concept body:
+        requires SomeConstraint<T>;
+    These are distinguished by tracking braces opened by `requires(...){`
+    expressions (tagged 'R' in brace_stack).  When such a brace is on the
+    stack we are inside a concept body and inner `requires` lines are kept.
 """
-import pathlib, re, shutil, sys
 
-DOLFINX_SRC = pathlib.Path("/spack-env/.spack-env/view/include/dolfinx")
-OVERRIDE_DST = pathlib.Path("/tmp/dolfinx-cuda-fix/dolfinx")
+from __future__ import annotations
 
-if not DOLFINX_SRC.exists():
-    sys.exit(f"ERROR: {DOLFINX_SRC} not found — is the spack env installed?")
+import re
+import shutil
+import sys
+from pathlib import Path
 
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+DOLFINX_SYSTEM_INCLUDE = Path("/usr/local/lib/python3.12/dist-packages/dolfinx")
+# Try alternative install locations if the above doesn't exist
+if not DOLFINX_SYSTEM_INCLUDE.exists():
+    for candidate in [
+        Path("/usr/local/lib/python3/dist-packages/dolfinx"),
+        Path("/usr/lib/python3/dist-packages/dolfinx"),
+    ]:
+        if candidate.exists():
+            DOLFINX_SYSTEM_INCLUDE = candidate
+            break
+
+OVERRIDE_DST = Path("/tmp/dolfinx-cuda-fix/dolfinx")
+
+
+# ---------------------------------------------------------------------------
+# Core algorithm
+# ---------------------------------------------------------------------------
 
 def strip_requires(text: str) -> tuple[str, int]:
-    """Remove C++20 'requires' clauses from C++ source text.
+    """Return (patched_text, n_lines_removed).
 
-    Handles:
-    - Indentation-delimited requires clauses (the common case):
-        template <typename U>
-          requires SomeConcept<U>  <- stripped
-        void foo(U&&);             <- kept
-    - Brace-delimited requires expressions (requires requires { ... }):
-        template <typename U>
-          requires requires {      <- stripped
-            typename U::value_type;
-          }                        <- stripped (closing brace included)
-        void foo(U&&);             <- kept
+    Strips template-parameter `requires` clauses while preserving:
+      * `requires` expressions that open concept bodies (the brace is tagged 'R')
+      * nested requirement statements inside concept bodies (requires ...; lines)
     """
-    out = []
-    req_indent = None   # indent level where requires keyword was seen
-    brace_depth = 0     # number of unclosed '{' inside the requires block
-    n_removed = 0
+    out: list[str] = []
+    req_indent: int | None = None
+    brace_depth: int = 0
+    brace_stack: list[str] = []
+    n_removed: int = 0
+
+    def in_requires_body() -> bool:
+        return "R" in brace_stack
 
     for line in text.splitlines(keepends=True):
         content = line.rstrip("\n").rstrip("\r")
         this_indent = len(content) - len(content.lstrip())
         is_blank = content.strip() == ""
 
+        # --- continuation of a multi-line requires clause already started ---
         if req_indent is not None:
             line_open = content.count("{")
             line_close = content.count("}")
-
             if brace_depth > 0:
-                # Inside a brace-delimited requires block; count braces.
+                # Inside a `requires requires { ... }` block: drop whole block
                 new_depth = brace_depth + line_open - line_close
                 n_removed += 1
                 if new_depth <= 0:
-                    # This line closes the requires block -- skip it and exit.
                     brace_depth = 0
                     req_indent = None
                 else:
                     brace_depth = new_depth
                 continue
-
-            # Indentation-delimited: skip continuation lines that are blank
-            # or more-indented than the requires keyword.
+            # No brace block: continuation by indentation
             if is_blank or this_indent > req_indent:
                 n_removed += 1
                 continue
-            else:
-                # First line back at or less than req_indent -- requires ended.
-                req_indent = None
-                brace_depth = 0
-                # Fall through to process this line normally.
+            req_indent = None
+            brace_depth = 0
 
-        if not is_blank and re.match(r"\s*requires[\s(]", line):
+        # --- check whether this line starts a strippable requires clause ---
+        # Only strip when NOT inside a concept body (brace_stack has no 'R')
+        if not in_requires_body() and not is_blank and re.match(r"\s*requires[\s(]", line):
             req_indent = this_indent
-            # Track braces opened on the same line as 'requires'.
             brace_depth = content.count("{") - content.count("}")
             n_removed += 1
             continue
+
+        # --- track braces to know if we enter a concept requires body ---
+        is_req_opener = bool(re.search(r"\brequires\s*[\(\{]", content))
+        req_brace_attributed = False
+        for ch in content:
+            if ch == "{":
+                if is_req_opener and not req_brace_attributed:
+                    brace_stack.append("R")
+                    req_brace_attributed = True
+                else:
+                    brace_stack.append("O")
+            elif ch == "}":
+                if brace_stack:
+                    brace_stack.pop()
 
         out.append(line)
 
     return "".join(out), n_removed
 
 
-# -- Step 1: copy the entire dolfinx/ header tree to the override directory --
-if OVERRIDE_DST.exists():
-    shutil.rmtree(OVERRIDE_DST)
-OVERRIDE_DST.parent.mkdir(parents=True, exist_ok=True)
-# symlinks=False: resolve symlinks so we get real file content, not dangling links.
-shutil.copytree(str(DOLFINX_SRC), str(OVERRIDE_DST), symlinks=False)
-print(f"Copied {DOLFINX_SRC} -> {OVERRIDE_DST}")
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
 
-# -- Step 2: patch every header in the override tree -------------------------
-total_removed = 0
-patched_files = []
-for header in sorted(OVERRIDE_DST.rglob("*.h")):
-    original = header.read_text()
-    patched, n = strip_requires(original)
-    if n > 0:
-        header.write_text(patched)
-        rel = header.relative_to(OVERRIDE_DST)
-        print(f"  Patched {rel} (removed {n} lines)")
-        patched_files.append(str(rel))
-        total_removed += n
+def main() -> None:
+    # -- Step 1: locate dolfinx include dir ----------------------------------
+    include_src = DOLFINX_SYSTEM_INCLUDE
+    if not include_src.exists():
+        sys.exit(
+            f"ERROR: dolfinx include directory not found.\n"
+            f"Tried: {DOLFINX_SYSTEM_INCLUDE}\n"
+            "Install fenics-dolfinx or adjust DOLFINX_SYSTEM_INCLUDE."
+        )
 
-if total_removed == 0:
-    print("WARNING: no requires clauses found in any dolfinx header -- check the spack install.")
-else:
-    print(f"Override: removed {total_removed} requires-clause lines from {len(patched_files)} file(s).")
+    # -- Step 2: copy entire dolfinx tree to override dir -------------------
+    if OVERRIDE_DST.exists():
+        shutil.rmtree(OVERRIDE_DST)
+    shutil.copytree(include_src, OVERRIDE_DST)
+    print(f"Copied {include_src} -> {OVERRIDE_DST}")
 
-# -- Step 3: verify no requires remain ----------------------------------------
-remaining = []
-for header in sorted(OVERRIDE_DST.rglob("*.h")):
-    for i, line in enumerate(header.read_text().splitlines(), 1):
-        if re.match(r"\s*requires[\s(]", line):
+    # -- Step 2b: patch all .h files in the override copy -------------------
+    patched_count = 0
+    for header in sorted(OVERRIDE_DST.rglob("*.h")):
+        original = header.read_text()
+        patched, n = strip_requires(original)
+        if n > 0:
+            header.write_text(patched)
             rel = header.relative_to(OVERRIDE_DST)
-            remaining.append(f"{rel}:{i}: {line.rstrip()}")
+            print(f"  patched {rel}: removed {n} requires clause(s)")
+            patched_count += 1
 
-if remaining:
-    sys.exit(
-        "ERROR: requires clauses still present in override:\n"
-        + "\n".join(remaining)
-    )
-print("Verified: override dolfinx headers contain no requires clauses.")
+    print(f"Patched {patched_count} header(s).")
+
+    # -- Step 3: verify no strippable requires remain -----------------------
+    # Run strip_requires a second time; a correct patch leaves nothing to strip.
+    remaining_issues = []
+    for header in sorted(OVERRIDE_DST.rglob("*.h")):
+        _, n = strip_requires(header.read_text())
+        if n > 0:
+            rel = header.relative_to(OVERRIDE_DST)
+            remaining_issues.append(
+                f"{rel}: {n} strippable requires clause(s) still present"
+            )
+
+    if remaining_issues:
+        sys.exit(
+            "ERROR: strippable requires clauses still present in override:\n"
+            + "\n".join(remaining_issues)
+        )
+    print("Verified: override dolfinx headers contain no strippable requires clauses.")
+
+
+if __name__ == "__main__":
+    main()
