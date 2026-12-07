@@ -22,6 +22,11 @@ Rules for stripping:
     Braces opened by `requires(...){` are tagged 'R' in brace_stack to
     correctly track when we are inside a concept body.
 
+Additionally, nvcc's EDG crashes on abbreviated function templates
+(C++20 `auto&&` as a function parameter type, with or without an
+explicit concept constraint) inside class definitions.  This script
+also converts those parameters to named template parameters.
+
 Usage:
     patch_entitymap_for_nvcc.py [DOLFINX_INCLUDE_DIR]
 
@@ -174,8 +179,6 @@ def strip_requires(text: str) -> tuple[str, int]:
     return "".join(out), n_removed
 
 
-
-
 def strip_concept_auto(text: str) -> tuple[str, int]:
     """Replace abbreviated-template concept constraints with plain `auto`.
 
@@ -200,6 +203,59 @@ def strip_concept_auto(text: str) -> tuple[str, int]:
     )
     patched, n = _CONCEPT_AUTO.subn("auto", text)
     return patched, n
+
+
+def convert_auto_params_to_template(text: str) -> tuple[str, int]:
+    """Convert ``auto&&`` function parameters to named template parameters.
+
+    After ``strip_concept_auto`` removes the concept name, residual ``auto&&``
+    in a class member function parameter list is a C++20 abbreviated function
+    template.  nvcc's EDG frontend crashes on that syntax at the class closing
+    ``};`` (same scope_stk.c:2012 assert).
+
+    Converts::
+
+        RetType method(auto&& x, ...)
+
+    to::
+
+        template <typename _NvccAutoT0>
+        RetType method(_NvccAutoT0&& x, ...)
+
+    Lambda parameters are skipped: a ``[`` that appears on the same line
+    before the ``(auto&&`` identifies the token as a lambda capture list,
+    not a free function or class member function head.
+    """
+    _AUTO_PARAM = re.compile(r'\(auto&&\s+\w')
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    n_converted = 0
+    counter = 0
+
+    for line in lines:
+        m = _AUTO_PARAM.search(line)
+        if m:
+            # Skip lambda parameters: a '[' before '(auto&&' on the same line
+            # means this is a lambda, not a function declaration.
+            bracket_pos = line.find("[")
+            if bracket_pos != -1 and bracket_pos < m.start():
+                out.append(line)
+                continue
+            # Determine indentation from the function declaration line
+            indent = len(line) - len(line.lstrip())
+            tname = f"_NvccAutoT{counter}"
+            counter += 1
+            # Prepend template declaration on its own line, same indent
+            out.append(f"{' ' * indent}template <typename {tname}>\n")
+            # Replace auto&& with the named type parameter
+            new_line = re.sub(r"\bauto&&", f"{tname}&&", line)
+            out.append(new_line)
+            n_converted += 1
+        else:
+            out.append(line)
+
+    return "".join(out), n_converted
+
 
 # ---------------------------------------------------------------------------
 # Main
@@ -243,7 +299,8 @@ def main() -> None:
         original = actual.read_text()
         patched, n_req = strip_requires(original)
         patched, n_ca = strip_concept_auto(patched)
-        n = n_req + n_ca
+        patched, n_at = convert_auto_params_to_template(patched)
+        n = n_req + n_ca + n_at
         if n > 0:
             actual.write_text(patched)
             rel = header.relative_to(include_src)
@@ -252,7 +309,9 @@ def main() -> None:
                 detail.append(f"{n_req} requires clause(s)")
             if n_ca:
                 detail.append(f"{n_ca} concept-auto param(s)")
-            print(f"  patched {rel}: removed {', '.join(detail)}")
+            if n_at:
+                detail.append(f"{n_at} auto param(s) promoted to template")
+            print(f"  patched {rel}: removed/converted {', '.join(detail)}")
             patched_count += 1
 
     print(f"Patched {patched_count} header(s).")
@@ -265,19 +324,20 @@ def main() -> None:
         body = actual.read_text()
         _, n_req = strip_requires(body)
         _, n_ca = strip_concept_auto(body)
-        n = n_req + n_ca
+        _, n_at = convert_auto_params_to_template(body)
+        n = n_req + n_ca + n_at
         if n > 0:
             rel = header.relative_to(include_src)
             remaining_issues.append(
-                f"{rel}: {n} strippable requires clause(s) still present"
+                f"{rel}: {n} remaining nvcc-incompatible construct(s)"
             )
 
     if remaining_issues:
         sys.exit(
-            "ERROR: strippable requires clauses still present in dolfinx headers:\n"
+            "ERROR: nvcc-incompatible constructs still present in dolfinx headers:\n"
             + "\n".join(remaining_issues)
         )
-    print("Verified: dolfinx headers contain no strippable requires clauses.")
+    print("Verified: dolfinx headers contain no nvcc-incompatible constructs.")
 
 
 if __name__ == "__main__":

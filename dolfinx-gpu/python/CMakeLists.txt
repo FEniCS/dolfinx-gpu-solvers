@@ -84,19 +84,31 @@ if(DEFINED ENV{CUDA_ARCH})
 endif()
 
 if(DEFINED ENV{HIP_ARCH})
-  # Add ROCm to the prefix path so find_package can locate hipsparse
-  if(DEFINED ENV{ROCM_PATH})
-    list(APPEND CMAKE_PREFIX_PATH "$ENV{ROCM_PATH}")
-  else()
-    list(APPEND CMAKE_PREFIX_PATH "/opt/rocm")
-  endif()
   set_source_files_properties(wrappers/gpu.cu PROPERTIES LANGUAGE HIP)
   # Match the Clang ABI used when building the pre-compiled basix in the
   # spack buildcache (Clang 17 std::array mangling)
   set(CMAKE_HIP_FLAGS "${CMAKE_HIP_FLAGS} -fclang-abi-compat=17")
-  find_package(hipsparse REQUIRED)
+  # Locate hipsparse directly rather than via find_package(hipsparse).
+  # hipsparse-config.cmake calls find_dependency(hip), which checks for
+  # /opt/rocm/bin/hipcc; that binary may not be installed even when hipsparse
+  # itself is present.  Using find_library bypasses the broken cmake chain.
+  set(_rocm_root "$ENV{ROCM_PATH}")
+  if(NOT _rocm_root)
+    set(_rocm_root "/opt/rocm")
+  endif()
+  find_library(HIPSPARSE_LIB
+    NAMES hipsparse
+    PATHS "${_rocm_root}/lib" "${_rocm_root}/lib64"
+    NO_DEFAULT_PATH
+  )
+  if(NOT HIPSPARSE_LIB)
+    message(FATAL_ERROR "hipsparse library not found under ${_rocm_root}/lib[64]")
+  endif()
   target_link_libraries(gpucpp PRIVATE dolfinx::dolfinx)
-  target_link_libraries(gpucpp PRIVATE roc::hipsparse)
+  target_link_libraries(gpucpp PRIVATE "${HIPSPARSE_LIB}")
+  # Ensure ROCm headers are on the include path (the HIP compiler normally
+  # adds this automatically, but be explicit as a fallback)
+  target_include_directories(gpucpp SYSTEM PRIVATE "${_rocm_root}/include")
 endif()
 
 find_package(DOLFINX REQUIRED CONFIG)
