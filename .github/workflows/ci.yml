@@ -236,6 +236,19 @@ jobs:
           make install
 
       # -----------------------------------------------------------------------
+      # Build — patch dolfinx headers for nvcc, then build demos
+      # -----------------------------------------------------------------------
+      - name: Patch dolfinx headers for nvcc (CUDA)
+        if: matrix.name == 'CUDA'
+        run: |
+          . /spack/share/spack/setup-env.sh
+          spack env activate /spack-env
+          # nvcc's EDG frontend (CUDA 12.x/13.x) crashes on C++20 'requires'
+          # clauses in template parameter positions (scope_stk.c:2012).
+          # The patch script strips those clauses in-place from the installed
+          # dolfinx headers so every CUDA demo in this job is covered.
+          python3 $GITHUB_WORKSPACE/.github/scripts/patch_entitymap_for_nvcc.py
+
       # Build — elasticity demo (compile only; no GPU on GitHub runners)
       # -----------------------------------------------------------------------
       - name: Build elasticity demo (CUDA)
@@ -257,15 +270,10 @@ jobs:
         run: |
           . /spack/share/spack/setup-env.sh
           spack env activate /spack-env
-          # nvcc's EDG frontend (CUDA 12.x) crashes on C++20 'requires' clauses in
-          # EntityMap.h.  The patch script strips them in-place and writes a clean
-          # copy to /tmp/dolfinx-cuda-fix; -I/tmp/dolfinx-cuda-fix is passed first
-          # so nvcc always finds the patched header.
-          python3 $GITHUB_WORKSPACE/.github/scripts/patch_entitymap_for_nvcc.py
           cd dolfinx-gpu/cpp/demo/dg_convect
           mkdir _build && cd _build
           cmake -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_CUDA_FLAGS="-I/tmp/dolfinx-cuda-fix -std=c++20 -O3 -DNDEBUG --extended-lambda --expt-relaxed-constexpr -lineinfo" \
+                -DCMAKE_CUDA_FLAGS="-std=c++20 -O3 -DNDEBUG --extended-lambda --expt-relaxed-constexpr -lineinfo" \
                 ..
           make -j$(nproc)
 

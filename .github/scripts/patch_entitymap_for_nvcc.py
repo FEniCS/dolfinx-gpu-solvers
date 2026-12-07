@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Patch dolfinx headers so nvcc (EDG frontend) can compile them.
+Patch dolfinx headers in-place so nvcc (EDG frontend) can compile them.
 
 nvcc's EDG frontend crashes on C++20 `requires` clauses in template
-parameter positions (scope_stk.c:2012).  The fix is to strip those
-clauses from a *copy* of the headers placed in an override directory
-that is searched first by nvcc.
+parameter positions (scope_stk.c:2012).  This script strips those
+clauses directly from the installed dolfinx headers.  It is safe to
+run in an ephemeral CI container; the spack view is not persistent.
 
 Rules for stripping:
   - Strip lines where `requires` appears at the start (after whitespace),
@@ -26,9 +26,9 @@ from __future__ import annotations
 
 import glob
 import re
-import shutil
 import sys
 from pathlib import Path
+
 
 # ---------------------------------------------------------------------------
 # Locate dolfinx C++ headers
@@ -83,9 +83,6 @@ def find_dolfinx_include() -> Path | None:
             return c
 
     return None
-
-
-OVERRIDE_DST = Path("/tmp/dolfinx-cuda-fix/dolfinx")
 
 
 # ---------------------------------------------------------------------------
@@ -176,20 +173,16 @@ def main() -> None:
         )
     print(f"Found dolfinx headers at: {include_src}")
 
-    # -- Step 2: copy entire dolfinx tree to override dir -------------------
-    if OVERRIDE_DST.exists():
-        shutil.rmtree(OVERRIDE_DST)
-    shutil.copytree(include_src, OVERRIDE_DST)
-    print(f"Copied {include_src} -> {OVERRIDE_DST}")
-
-    # -- Step 2b: patch all .h files in the override copy -------------------
+    # -- Step 2: patch .h files in-place ------------------------------------
+    # Patching in-place avoids any include-path ordering issues with nvcc.
+    # Safe in an ephemeral CI container; the spack view is not persistent.
     patched_count = 0
-    for header in sorted(OVERRIDE_DST.rglob("*.h")):
+    for header in sorted(include_src.rglob("*.h")):
         original = header.read_text()
         patched, n = strip_requires(original)
         if n > 0:
             header.write_text(patched)
-            rel = header.relative_to(OVERRIDE_DST)
+            rel = header.relative_to(include_src)
             print(f"  patched {rel}: removed {n} requires clause(s)")
             patched_count += 1
 
@@ -198,20 +191,20 @@ def main() -> None:
     # -- Step 3: verify no strippable requires remain -----------------------
     # Run strip_requires a second time; a correct patch leaves nothing to strip.
     remaining_issues = []
-    for header in sorted(OVERRIDE_DST.rglob("*.h")):
+    for header in sorted(include_src.rglob("*.h")):
         _, n = strip_requires(header.read_text())
         if n > 0:
-            rel = header.relative_to(OVERRIDE_DST)
+            rel = header.relative_to(include_src)
             remaining_issues.append(
                 f"{rel}: {n} strippable requires clause(s) still present"
             )
 
     if remaining_issues:
         sys.exit(
-            "ERROR: strippable requires clauses still present in override:\n"
+            "ERROR: strippable requires clauses still present in dolfinx headers:\n"
             + "\n".join(remaining_issues)
         )
-    print("Verified: override dolfinx headers contain no strippable requires clauses.")
+    print("Verified: dolfinx headers contain no strippable requires clauses.")
 
 
 if __name__ == "__main__":
