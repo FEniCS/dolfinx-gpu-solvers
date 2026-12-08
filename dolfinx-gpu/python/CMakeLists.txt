@@ -104,15 +104,18 @@ if(DEFINED ENV{HIP_ARCH})
   # itself is present.  Using find_library bypasses the broken cmake chain.
   find_library(HIPSPARSE_LIB
     NAMES hipsparse
-    PATHS "${_rocm_root}/lib" "${_rocm_root}/lib64"
-    NO_DEFAULT_PATH
+    HINTS "${_rocm_root}/lib" "${_rocm_root}/lib64"
+    REQUIRED
   )
-  if(NOT HIPSPARSE_LIB)
-    message(FATAL_ERROR "hipsparse library not found under ${_rocm_root}/lib[64]")
-  endif()
+  find_path(HIPSPARSE_INCLUDE_DIR
+    NAMES hipsparse/hipsparse.h
+    HINTS "${_rocm_root}/include"
+    REQUIRED
+  )
   target_link_libraries(gpucpp PRIVATE dolfinx::dolfinx)
   target_link_libraries(gpucpp PRIVATE "${HIPSPARSE_LIB}")
-  target_include_directories(gpucpp SYSTEM PRIVATE "${_rocm_root}/include")
+  target_include_directories(gpucpp SYSTEM PRIVATE
+    "${HIPSPARSE_INCLUDE_DIR}" "${_rocm_root}/include")
 endif()
 
 find_package(DOLFINX REQUIRED CONFIG)
