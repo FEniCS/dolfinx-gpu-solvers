@@ -13,6 +13,7 @@
 #include <dolfinx.h>
 #include <dolfinx/fem/Constant.h>
 #include <dolfinx/fem/CoordinateElement.h>
+#include <dolfinx/fem/DirichletBC.h>
 #include <dolfinx/graph/partition.h>
 #include <dolfinx/io/XDMFFile.h>
 #include <dolfinx/la/MatrixCSR.h>
@@ -48,43 +49,86 @@ using GPUMat = dolfinx::la::MatrixCSR<T, thrust::device_vector<T>,
                                       thrust::device_vector<std::int32_t>,
                                       thrust::device_vector<std::int32_t>>;
 
-// Add `shift` to the diagonal of every owned row (device). The bare Laplacian
-// on a closed domain has a constant nullspace (singular), so a small positive
-// shift makes it SPD/invertible and PCG + BoomerAMG well-posed. Columns within
-// a row are sorted, so the diagonal (column == row) is found by binary search.
+/// @brief Impose homogeneous (zero) Dirichlet boundary conditions on the owned
+/// rows of `A`.
+///
+/// For each BC dof `d` (a LOCAL owned index, which equals its owned row index)
+/// we: zero the row `d`; zero `d`'s column in every neighbour row (to keep the
+/// symmetric operator SPD); set the diagonal `A[d][d] = 1`; and set the BC
+/// entry of the RHS `b` to zero. Together this removes the constant nullspace
+/// of the bare Laplacian (no diagonal shift is then needed) and leaves a block
+/// `[A_II 0; 0 I]` that is SPD and invertible for PCG + BoomerAMG.
+///
+/// One thread handles one BC dof; `bc_rows` are LOCAL owned dof indices.
 template <typename TT>
-__global__ void shift_diagonal_kernel(TT* __restrict__ Avals,
-                                      const std::int32_t* __restrict__ Acols,
-                                      const std::int32_t* __restrict__ Arowptr,
-                                      std::int32_t nrows, TT shift)
+__global__ void
+apply_bcs_kernel(TT* __restrict__ Avals, const std::int32_t* __restrict__ Acols,
+                 const std::int32_t* __restrict__ Arowptr, TT* __restrict__ b,
+                 const std::int32_t* __restrict__ bc_rows, std::int32_t nbc,
+                 std::int32_t nrows)
 {
-  std::int32_t row = blockIdx.x * blockDim.x + threadIdx.x;
-  if (row >= nrows)
+  const std::int32_t t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= nbc)
     return;
-  std::int32_t a = Arowptr[row], b = Arowptr[row + 1];
-  while (a < b)
+  const std::int32_t d = bc_rows[t]; // BC dof (local index == owned row index)
+  if (d < 0 || d >= nrows)
+    return;
+
+  const std::int32_t a = Arowptr[d], e = Arowptr[d + 1];
+
+  // 1) Zero the row, remembering the diagonal entry.
+  std::int32_t diag = -1;
+  for (std::int32_t p = a; p < e; ++p)
   {
-    std::int32_t mid = a + (b - a) / 2;
-    if (Acols[mid] < row)
-      a = mid + 1;
-    else
-      b = mid;
+    if (Acols[p] == d)
+      diag = p;
+    Avals[p] = TT(0);
   }
-  if (a < Arowptr[row + 1] && Acols[a] == row)
-    atomicAdd(&Avals[a], shift);
+
+  // 2) Zero the column (symmetry): clear A[n][d] in each neighbour row n.
+  for (std::int32_t p = a; p < e; ++p)
+  {
+    const std::int32_t n = Acols[p]; // local index of a neighbour
+    if (n == d || n >= nrows)
+      continue; // skip self and ghosts (no owned row)
+    // Binary search row n for the column == d.
+    std::int32_t lo = Arowptr[n], hi = Arowptr[n + 1];
+    while (lo < hi)
+    {
+      const std::int32_t mid = lo + (hi - lo) / 2;
+      if (Acols[mid] < d)
+        lo = mid + 1;
+      else
+        hi = mid;
+    }
+    if (lo < Arowptr[n + 1] && Acols[lo] == d)
+      Avals[lo] = TT(0);
+  }
+
+  // 3) Row is now an identity row: set the diagonal to 1, RHS to 0.
+  if (diag >= 0)
+    Avals[diag] = TT(1);
+  if (b)
+    b[d] = TT(0);
 }
 
-/// @brief Add a scalar to the diagonal of the owned rows of `A`.
+/// @brief Apply homogeneous Dirichlet BCs to the owned rows of `A` (device).
+///        `bc_rows` are LOCAL owned dof indices; the BC entries of the RHS
+///        `b` are set to zero.
 template <typename TT>
-void shift_diagonal(GPUMat& A, TT shift)
+void apply_homogeneous_bcs(GPUMat& A, thrust::device_vector<TT>& b,
+                           const std::vector<std::int32_t>& bc_rows)
 {
-  std::int32_t nrows = A.num_owned_rows();
+  const std::int32_t nbc = static_cast<std::int32_t>(bc_rows.size());
+  if (nbc == 0)
+    return;
+  thrust::device_vector<std::int32_t> d_bc_rows(bc_rows.begin(), bc_rows.end());
   const int block = 256;
-  const int grid = (nrows + block - 1) / block;
-  shift_diagonal_kernel<TT>
-      <<<grid, block>>>(A.values().data().get(), A.cols().data().get(),
-                        A.row_ptr().data().get(), nrows, shift);
-  // Ensure the shift is visible before HYPRE reads the matrix.
+  const int grid = (nbc + block - 1) / block;
+  apply_bcs_kernel<TT><<<grid, block>>>(
+      A.values().data().get(), A.cols().data().get(), A.row_ptr().data().get(),
+      b.data().get(), d_bc_rows.data().get(), nbc, A.num_owned_rows());
+  // Ensure the BCs are visible before HYPRE reads the matrix.
   err_check(device_synchronize());
 }
 
@@ -311,17 +355,46 @@ int main(int argc, char* argv[])
       }
     }
 
-    // Make the bare Laplacian invertible (constant nullspace) by a small
-    // diagonal shift, then solve A u = b with HYPRE on the GPU (PCG +
-    // BoomerAMG), importing the DOLFINx-GPU matrix into HYPRE device memory.
+    // Impose homogeneous Dirichlet boundary conditions (which removes the
+    // constant nullspace of the bare Laplacian, so no diagonal shift is
+    // needed), then solve A u = b with HYPRE on the GPU (PCG + BoomerAMG),
+    // importing the DOLFINx-GPU matrix into HYPRE device memory.
     {
       common::Timer tsolve("HYPRE solve on device");
-      shift_diagonal(A, T(1e-2));
-
       const std::int32_t nown = A.num_owned_rows();
+
       // Any smooth right-hand side on device.
       thrust::device_vector<T> b(nown);
       thrust::fill(b.begin(), b.end(), T(1.0));
+
+      // Locate the dofs on the boundary of the unit cube (any coordinate at 0
+      // or 1) and impose u = 0 there: zero row + column, diagonal = 1, b = 0.
+      auto on_boundary = [](const auto& x)
+      {
+        const std::size_t nd = x.extent(1);
+        std::vector<std::int8_t> marked(nd, 0);
+        constexpr T eps = T(1e-13);
+        for (std::size_t j = 0; j < nd; ++j)
+        {
+          const bool bnd = std::abs(x(0, j)) < eps || std::abs(x(1, j)) < eps
+                           || std::abs(x(2, j)) < eps
+                           || std::abs(x(0, j) - T(1)) < eps
+                           || std::abs(x(1, j) - T(1)) < eps
+                           || std::abs(x(2, j) - T(1)) < eps;
+          marked[j] = bnd;
+        }
+        return marked;
+      };
+      std::vector<std::int32_t> bc_dofs
+          = fem::locate_dofs_geometrical(*V, on_boundary);
+      std::vector<std::int32_t> bc_rows; // owned only (== owned row indices)
+      for (auto d : bc_dofs)
+        if (d >= 0 && d < nown)
+          bc_rows.push_back(d);
+      apply_homogeneous_bcs(A, b, bc_rows);
+      if (dolfinx::MPI::rank(MPI_COMM_WORLD) == 0)
+        std::cout << "homogeneous Dirichlet BC dofs (owned) = "
+                  << bc_rows.size() << "\n";
 
       hypre_gpu::enable_device();
       hypre_gpu::MatrixExport A_h(A);
