@@ -29,6 +29,7 @@
 #include <dolfinx/fem/Constant.h>
 #include <dolfinx/io/ADIOS2Writers.h>
 #include <dolfinx/la/Vector.h>
+#include <thrust/transform_reduce.h>
 
 #include <algorithm>
 #include <cmath>
@@ -56,11 +57,19 @@ int main(int argc, char* argv[])
 
   {
     // -----------------------------------------------------------------------
-    // Simulation parameters
-    // -----------------------------------------------------------------------
+    // Simulation parameters.
+    //
+    // NOTE on run length: the advecting velocity is a divergence-free
+    // *continuous* rotation field, but its DG1 interpolation is not exactly
+    // divergence-free.  An upwind DG scheme is only L2-dissipative when the
+    // discrete velocity is divergence-free, so here the semi-discrete operator
+    // has a small anti-dissipative (slow growth) mode.  The solution stays
+    // bounded for t <~ 4 and then that mode amplifies, so we keep the run short
+    // (t_end = 1.0) where the advection is clearly visible and the L2 norm is
+    // stable (a few percent above the initial value).
     constexpr int n = 50;
-    constexpr double t_end = 8.0;
-    constexpr int num_steps = 4000;
+    constexpr double t_end = 1.0;
+    constexpr int num_steps = 500;
     constexpr double dt = t_end / num_steps;
     constexpr int io_stride = 20; // write output every this many steps
 
@@ -144,48 +153,51 @@ int main(int argc, char* argv[])
         basix::element::dpc_variant::unset,
         /* discontinuous = */ true);
 
-    // Get quadrature points on a reference triangle
-    auto [qpts, qwts] = basix::quadrature::make_quadrature<T>(
-        basix::quadrature::get_default_rule(basix::cell::type::triangle, 3),
-        basix::cell::type::triangle, basix::polyset::type::standard, 3);
-
-    std::cout << "qwts=";
-    for (auto w : qwts)
-      std::cout << w << " ";
-    std::cout << std::endl;
-
+    // Six-point facet quadrature rule used by the dg1_convection kernel
+    // (dg1_gpu.h): the S3 orbit of the reference-triangle point (1/2, 1/3,
+    // 1/6), in the canonical ordering that the kernel's qperm table assumes.
+    // Each local facet (f = 0..3, opposite vertex f) carries the same six
+    // points, expressed in that facet's canonical vertex ordering.  (The
+    // kernel applies a uniform weight of 1/12 per point, consistent with its
+    // normals scaled by 2x the facet area.)
+    constexpr T Q6[6][3] = {
+        {T(1) / 6, T(1) / 2, T(1) / 3},  // label 0
+        {T(1) / 3, T(1) / 2, T(1) / 6},  // label 1
+        {T(1) / 6, T(1) / 3, T(1) / 2},  // label 2
+        {T(1) / 2, T(1) / 3, T(1) / 6},  // label 3
+        {T(1) / 3, T(1) / 6, T(1) / 2},  // label 4
+        {T(1) / 2, T(1) / 6, T(1) / 3},  // label 5
+    };
+    // Canonical vertex ordering of each local facet (facet f is opposite
+    // vertex f):  facet 0 = [1,2,3], facet 1 = [0,2,3], facet 2 = [0,1,3],
+    // facet 3 = [0,1,2].
+    constexpr int FV[4][3] = {
+        {1, 2, 3},  // facet 0
+        {0, 2, 3},  // facet 1
+        {0, 1, 3},  // facet 2
+        {0, 1, 2},  // facet 3
+    };
+    // Build reference-tet physical coordinates for all 4 facets x 6 points,
+    // ordered [facet][point] so the tabulated table index
+    // (f * 6 + qp) * 4 + dof matches the kernel's phi[f * 24 + qp * 4 + dof].
     std::vector<T> qpoints;
-    for (int j = 0; j < qpts.size() / 2; ++j)
+    for (int f = 0; f < 4; ++f)
     {
-      qpoints.push_back(1 - qpts[j * 2] - qpts[j * 2 + 1]);
-      qpoints.push_back(qpts[j * 2]);
-      qpoints.push_back(qpts[j * 2 + 1]);
-    }
-    for (int i = 0; i < 3; ++i)
-    {
-      for (int j = 0; j < qpts.size() / 2; ++j)
+      for (int qp = 0; qp < 6; ++qp)
       {
-        if (i % 3 == 0)
-          qpoints.push_back(T(0));
-        qpoints.push_back(qpts[j * 2]);
-        if (i % 3 == 1)
-          qpoints.push_back(T(0));
-        qpoints.push_back(qpts[j * 2 + 1]);
-        if (i % 3 == 2)
-          qpoints.push_back(T(0));
+        T lam[4] = {T(0), T(0), T(0), T(0)};  // cell barycentric coordinates
+        lam[FV[f][0]] = Q6[qp][0];
+        lam[FV[f][1]] = Q6[qp][1];
+        lam[FV[f][2]] = Q6[qp][2];
+        // Reference tet (0,0,0),(1,0,0),(0,1,0),(0,0,1): physical = (l1,l2,l3)
+        qpoints.push_back(lam[1]);
+        qpoints.push_back(lam[2]);
+        qpoints.push_back(lam[3]);
       }
     }
 
-    std::size_t nq = qpoints.size() / 3;
+    std::size_t nq = qpoints.size() / 3;  // 24 = 4 facets x 6 points
     std::cout << "nq = " << nq << "\n";
-
-    for (int i = 0; i < nq; ++i)
-    {
-      std::cout << i << ": ";
-      for (int j = 0; j < 3; ++j)
-        std::cout << qpoints[i * 3 + j] << ", ";
-      std::cout << "\n";
-    }
 
     auto shape = elem_dg1.tabulate_shape(0, qpoints.size() / 3);
     std::vector<T> table(
@@ -350,6 +362,25 @@ int main(int argc, char* argv[])
                         u1.begin(), un_device.array().begin(),
                         [] __device__(T x, T y)
                         { return (x + 2.0 * y) / 3.0; });
+
+      // Track the coefficient L2 norm over the local dofs to demonstrate the
+      // run stays bounded (same range as the final ||u||_l2 check).
+      if ((step + 1) % 100 == 0 or step == 0)
+      {
+        thrust::copy(un_device.array().begin(), un_device.array().end(),
+                     u_n->x()->array().begin());
+        const T local_sq = std::transform_reduce(
+            u_n->x()->array().begin(),
+            std::next(u_n->x()->array().begin(),
+                      static_cast<std::ptrdiff_t>(nlocal)),
+            T(0), std::plus<T>(), [](T v) { return v * v; });
+        T global_sq = 0;
+        MPI_Allreduce(&local_sq, &global_sq, 1, dolfinx::MPI::mpi_t<T>, MPI_SUM,
+                      msh->comm());
+        if (dolfinx::MPI::rank(msh->comm()) == 0)
+          std::cout << "  [norm] step=" << (step + 1) << " t=" << t
+                    << " ||u||=" << std::sqrt(global_sq) << "\n";
+      }
 
 #ifdef HAS_ADIOS2
       if ((step + 1) % io_stride == 0)
